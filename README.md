@@ -14,7 +14,7 @@
 
 **[🧭 See where ArkadianGuard is going](#-direction-from-desktop-program-to-extensions)**
 
-[Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [License](#-license)
+[Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [Credits](#-credits) · [License](#-license)
 
 </div>
 
@@ -46,7 +46,7 @@ These parts already work in the current Windows engine. Each extension takes the
 
 ### 🔍 Checks on AI-written changes
 
-- 11 checks on every change set: integrity, scope, completeness, commands, network, prompt injection, hidden Unicode ([Trojan Source](https://trojansource.codes/) and [look-alike characters](https://www.unicode.org/reports/tr39/)), secrets, blast radius, dependencies and syntax (JSON and TOML today; other languages are reported as not checked yet)
+- 11 checks on every change set: integrity, scope, completeness, commands, network, prompt injection, hidden Unicode ([Trojan Source](https://trojansource.codes/) characters, and Greek or Cyrillic letters mixed into Latin names), secrets, blast radius, dependencies and syntax (JSON and TOML today; other languages are reported as not checked yet)
 - A verdict of 🟢 green, 🟡 yellow or 🔴 red, with every reason pointing to the check and the finding behind it, including the rule and the line where there is one, plus a machine-readable `decision` for other tools
 - **Fail closed**: a required check that fails, is skipped or does not run turns the verdict red
 - **Says what it left out**: when a check could look at only part of the changes, the verdict says how many checks that was, and the report lists what was not checked this time apart from what is never checked
@@ -122,11 +122,28 @@ The order of the open steps may change as each phase is checked.
 - No build is offered for download yet
 - Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.com](https://arkadianguard.com)
 
-## 🙏 Resources
+## 🙏 Credits
 
-- [OWASP Top 10 for Large Language Model Applications](https://genai.owasp.org/llm-top-10/), used to map the threats the checks cover
-- [Trojan Source](https://trojansource.codes/) and [Unicode Technical Standard #39](https://www.unicode.org/reports/tr39/), the basis of the hidden Unicode checks
-- [Claude Code hooks](https://code.claude.com/docs/en/hooks) and [plugins](https://code.claude.com/docs/en/plugins), the interface phase A builds on
+The extensions are built with these open source projects. Every package carries a `THIRD-PARTY-NOTICES.txt` that names each library inside it, with the full license texts.
+
+- [Rust](https://github.com/rust-lang/rust) (MIT OR Apache-2.0): the language of the engine and its standard library
+- [regex](https://github.com/rust-lang/regex) (MIT OR Apache-2.0): runs the rules for secrets, personal data and commands
+- [globset and ignore](https://github.com/BurntSushi/ripgrep) (Unlicense OR MIT): file patterns and `.gitignore` rules
+- [serde](https://github.com/serde-rs/serde) and [serde_json](https://github.com/serde-rs/json) (MIT OR Apache-2.0): read and write JSON
+- [toml](https://github.com/toml-rs/toml) (MIT OR Apache-2.0): reads the rule files and checks TOML syntax
+- [similar](https://github.com/mitsuhiko/similar) (Apache-2.0): finds the changed lines
+- [sha2](https://github.com/RustCrypto/hashes) and [hmac](https://github.com/RustCrypto/MACs) (MIT OR Apache-2.0): file hashes, the log chain and keyed fingerprints
+- [ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) (BSD-3-Clause) and [base64](https://github.com/marshallpierce/rust-base64) (MIT OR Apache-2.0): check the signature of a release
+- [getrandom](https://github.com/rust-random/getrandom) (MIT OR Apache-2.0): makes the random key of ArkadianVault
+- [windows-sys](https://github.com/microsoft/windows-rs) (MIT OR Apache-2.0): Windows functions, such as encryption for your account
+- [vsce](https://github.com/microsoft/vscode-vsce) (MIT): makes the store package of the editor extension; our own packer follows its manifest layout
+- [Git](https://git-scm.com/) (GPL-2.0) and [GNU Coreutils](https://www.gnu.org/software/coreutils/coreutils.html) (GPL-3.0-or-later): names of command options, read mostly from the help and manual pages of these tools, so that the policy can recognise them. None of their code is included
+
+### 📚 References
+
+- [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/): used to map the threats the checks cover
+- [Trojan Source](https://trojansource.codes/): the attack behind the hidden character check
+- [Claude Code hooks](https://code.claude.com/docs/en/hooks) and [plugins](https://code.claude.com/docs/en/plugins/overview): the interface of the Claude Code plugin
 
 ## 📜 License
 
