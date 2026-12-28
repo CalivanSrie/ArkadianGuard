@@ -432,6 +432,30 @@ mod tests {
     }
 
     #[test]
+    fn dep_5_the_published_release_verifies_with_the_embedded_keys() {
+        let published = |name: &str| fs::read(fx("published-0.9.0-alpha.1").join(name)).unwrap();
+        let sums = published(SUMS_FILE);
+        let signature = published(SIG_FILE);
+        let store = embedded_keys(KeyPurpose::Release).unwrap();
+        let verified = verify_with(&store, &sums, &signature, NAMESPACE_RELEASE).unwrap();
+        assert_eq!(
+            verified.fingerprint,
+            "SHA256:7aad90e642de60e1c8aeffae6903c13b238e16d4fa1476900708b517ffce2dd3"
+        );
+        let mut changed = sums.clone();
+        changed[0] ^= 1;
+        assert_eq!(
+            verify_with(&store, &changed, &signature, NAMESPACE_RELEASE).unwrap_err(),
+            SigError::BadSignature
+        );
+        assert!(
+            store.trusted.iter().any(|k| k.fingerprint()
+                == "SHA256:79a0ac6083c6203c31020b4cbe5926f01500470ab38a28d964f4ab504493828d"),
+            "the older release key stays trusted (SIGNING section 6)"
+        );
+    }
+
+    #[test]
     fn dep_2_revoked_key_wins_and_oversized_signature_is_not_read() {
         let key = test_key();
         let fp = key.fingerprint();

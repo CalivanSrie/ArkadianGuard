@@ -105,7 +105,7 @@ function checkBody(color = "red") {
     workspace_id: "ws",
     report: {
       tool: "ArkadianGuard",
-      engine_version: "0.9.0-alpha.1",
+      engine_version: "0.9.1-alpha.1",
       release_status: "Pre-release / Non-official",
       disclaimer: "No warranty.",
       change_set: { id: "cs1", source: {}, files: 2, lines_added: 5, lines_removed: 1, incomplete: false, invalid_sections: 0 },

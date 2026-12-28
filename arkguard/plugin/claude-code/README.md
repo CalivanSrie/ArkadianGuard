@@ -1,6 +1,6 @@
 # ArkadianGuard plugin for Claude Code
 
-Status: **Pre-release / Non-official** (`0.9.0-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
+Status: **Pre-release / Non-official** (`0.9.1-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
 
 It runs on your own computer and sends nothing to the developer. **It is an aid and does not catch everything. Check your text yourself before you send it; what you send, run or allow is your responsibility.** It comes as it is, without warranty (`legal/TERMS-OF-USE.md`).
 
@@ -16,9 +16,9 @@ Hooks run in exec form with a 30 s timeout and `onFailure: block`, the same tool
 
 | Where Claude sees the text | Hidden | Not hidden |
 |---|---|---|
-| Every result | known key and token formats (AWS, GitHub and others), passwords in URLs, `password = "…"` with 6 characters or more in quotes, `DB_PASSWORD=x12` style names in capitals, personal data such as card and ID numbers | formats the rules do not know, values that look like a placeholder (`changeme1`, `secret`) |
-| Shell output | the above, and also `password=x` without quotes, `password is x`, login pairs | |
-| Read, Edit, Write and Grep of text and settings files (`.txt` `.md` `.log` `.ini` `.cfg` `.conf` `.yaml` `.toml` `.json` `.csv` and similar) | the first row, and also a literal password without quotes: `password=hunter2`, `Password: hunter2`, `"db_password": "hunter22"` | a password written as a sentence (`the password is x`), one of letters only after a colon or in the middle of a line, a longer JSON name whose value has letters only, a JSON value with a space, a password in a table cell or an XML tag, or on the line after its name, one shaped like a path, date, number, template or call |
+| Every result | known key and token formats (AWS, GitHub and others), passwords in URLs, `password = "…"` with 6 characters or more in quotes, `DB_PASSWORD=x12` style names in capitals, personal data such as card and ID numbers | formats the rules do not know, some values that look like a placeholder (`changeme1`, `secret`) |
+| Shell output | the above, and also `password=x` without quotes, `password is x`, login pairs | the second and later words of a password without quotes, a password in a table cell or an XML tag |
+| Read, Edit, Write and Grep of text and settings files (`.txt` `.md` `.log` `.ini` `.cfg` `.conf` `.yaml` `.toml` `.json` `.csv` and similar) | the first row, and also a literal password without quotes: `password=hunter2`, `Password: hunter2`, `"db_password": "hunter22"` | a password written as a sentence (`the password is x`), one of letters only after a colon or in the middle of a line, a longer JSON name whose value has letters only, most JSON values with a space, a password in a table cell or an XML tag, or on the line after its name, one shaped like a path, date, number, template or call |
 | Read, Edit, Write and Grep of source code and of files with no or another extension | the first row | a password without quotes (`password=hunter2`), because in code that is usually a variable; a quoted name longer than the known ones (`{"db_password": "x"}`) |
 
 Secret detection is never complete. Keep real passwords out of files that Claude may read, or put them in `.env`, which Claude may not read at all.
@@ -27,15 +27,18 @@ When a line was hidden, Claude sees `[[ARKGUARD:…]]` in its place. It can edit
 
 ## Install
 
-There is no public release yet. Once one is published on the project's GitHub page, install it inside Claude Code with `/plugin marketplace add CalivanSrie/ArkadianGuard` and then `/plugin install arkguard@arkadianguard`. Until then these two commands find nothing: use the steps below. After either way, accept the terms and set up your project as in step 2; the first message you see from ArkadianGuard holds the full path of the program.
+Install the public pre-release inside Claude Code with `/plugin marketplace add CalivanSrie/ArkadianGuard` and then `/plugin install arkguard@arkadianguard`. Then ask Claude for something, accept the terms and set up your project as in step 2 below.
 
 ## Try it
 
 Written against the hooks of Claude Code 2.1.323; older versions may not run them the same way.
 
 1. Copy this folder outside every project you work in. The packaged plugin already has `native\arkguard.exe`; from the source, build it and copy it there. The hook refuses to work when the program is inside the session folder or the workspace it checks, because the agent could replace it. It is never put in a `bin\` folder: that folder is on the agent's own PATH, and the agent must not be able to run `arkguard approve` or change rules (APR-3).
-2. In a PowerShell window, set `$arkguard` to the full path of `native\arkguard.exe`, run `& $arkguard license` and read the terms. If you accept them, run `& $arkguard license --accept` followed by the code it prints at the end. Until then every tool call is blocked. Then set up the project: `& $arkguard init --workspace <folder> --agent claude-code`. When a step is missing, the message Claude Code shows holds the full command to copy.
-3. Start Claude Code in that folder with `claude --plugin-dir <this folder>` (one session). `arkguard run claude` refuses `--plugin-dir`; use one or the other.
+2. Start Claude Code in the project folder with `claude --plugin-dir <this folder>` (one session; not needed when the plugin is installed) and ask for something. ArkadianGuard starts only after you agree to its terms, so the first tool call is blocked and a window with the terms opens. Read to the end: **Accept** can be clicked only there. A second window then asks, separately, whether to set up this project. After that, go back to Claude Code and ask again. `arkguard run claude` refuses `--plugin-dir`; use one or the other.
+
+The window opens by itself once in a session, and never while one is open. It does not open where nobody can see it (a service, SSH, a locked screen), when the variable `ARKGUARD_NO_WINDOW`, `CI` or `ARKGUARD_HOME` is set, or when the project's own `.claude` settings set `env` or cannot be read. If you choose **Not now** or close it, it does not open by itself for 24 hours; you can still open it yourself. Tool calls stay blocked either way, and the message holds the full command for a PowerShell window. To do it all in a terminal: set `$arkguard` to the full path of `native\arkguard.exe`, run `& $arkguard license`, read the terms, and if you accept them run `& $arkguard license --accept` followed by the code it prints at the end. Then set up the project: `& $arkguard init --workspace <folder> --agent claude-code`. `& $arkguard setup --workspace <folder> --agent claude-code` opens the window again.
+
+Claude cannot do this for you: every tool call is blocked before you accept, and later `arkguard setup`, `license` and `init` always wait for your OK (APR-3).
 
 ## macOS and Linux
 

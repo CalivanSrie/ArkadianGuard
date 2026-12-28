@@ -961,6 +961,34 @@ fn io_3_core_never_spawns_and_cli_spawns_only_the_checked_claude() {
 }
 
 #[test]
+fn io_3_the_hook_can_start_only_this_program_itself() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for dir in [root.join("core").join("src"), root.join("cli").join("src")] {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let uses = text.matches("start_detached").count();
+                found.extend(std::iter::repeat_n(path, uses));
+            }
+        }
+    }
+    let window = root.join("cli").join("src").join("window.rs");
+    assert_eq!(found.len(), 1, "one detached start in all sources");
+    assert_eq!(found[0], window);
+    let text = std::fs::read_to_string(&window)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let (_, starter) = text
+        .split_once("\nimpl WindowStarter for OwnProgram {\n")
+        .unwrap();
+    let (starter, _) = starter.split_once("\n}\n").unwrap();
+    assert!(starter.contains("let exe = std::env::current_exe()"));
+    assert!(starter.contains("arkguard_winsec::start_detached(&exe, args)"));
+}
+
+#[test]
 fn cc_10_hook_fails_closed_with_exit_2() {
     let ctx = setup();
     let ws = ctx.ws.path().to_string_lossy().to_string();

@@ -1,7 +1,7 @@
 {
   "name": "arkguard",
   "displayName": "ArkadianGuard",
-  "version": "0.9.0-alpha.1",
+  "version": "0.9.1-alpha.1",
   "description": "Checks every Claude Code tool call with ArkadianGuard on this computer: ask or deny, never allow. Secrets in tool results are replaced before Claude sees them. Windows only for now. Pre-release / Non-official.",
   "license": "Apache-2.0",
   "author": { "name": "Natthaphak Phongsakhot (ArkadianHaus)" },

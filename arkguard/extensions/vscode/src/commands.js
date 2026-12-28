@@ -2,12 +2,12 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { callCli } = require("./cli");
+const { callCli, EXIT_USAGE } = require("./cli");
 const shapes = require("./shapes");
 const present = require("./present");
 const { WHOLE_FOLDER, WHOLE_TEXT, readPlaces } = require("./scope");
 const { plural, plain, leftOutWords } = require("./words");
-const { COPY_LEVEL, READ_TIMEOUT_MS, WORK_TIMEOUT_MS, WRITE_TIMEOUT_MS } = require("./settings");
+const { COPY_LEVEL, READ_TIMEOUT_MS, TERMS_TIMEOUT_MS, WORK_TIMEOUT_MS, WRITE_TIMEOUT_MS } = require("./settings");
 
 const UNTRUSTED =
   "ArkadianGuard does not run the arkguard program in an untrusted workspace, because the program reads the workspace's own rule files. Only the in-memory editor scan and Copy redacted text work. Trust this workspace to check changes, create snapshots or roll back.";
@@ -17,6 +17,7 @@ const WINDOWS_ONLY =
 
 const DEFAULT_LABEL = "created in the editor";
 const RECOVER = ["snapshot", "recover"];
+const READ_TERMS = "Read and accept";
 
 class Commands {
   constructor({ vscode, output, program, engine, timeouts = {}, platform = process.platform }) {
@@ -29,6 +30,7 @@ class Commands {
       read: timeouts.read ?? READ_TIMEOUT_MS,
       work: timeouts.work ?? WORK_TIMEOUT_MS,
       write: timeouts.write ?? WRITE_TIMEOUT_MS,
+      terms: timeouts.terms ?? TERMS_TIMEOUT_MS,
     };
     this.busy = false;
     this.lastPlaces = new Map();
@@ -93,7 +95,45 @@ class Commands {
       this.terminalLine(RECOVER, error.recoverFolder);
     }
     this.output.show(true);
-    this.notify("error", `ArkadianGuard: ${what} failed — ${message}`);
+    const window = Boolean(error && error.hasTermsWindow);
+    const click = window ? ` Or choose "${READ_TERMS}" here: the program then shows the terms in its own window, and only you can accept them there.` : "";
+    this.notify("error", `ArkadianGuard: ${what} failed — ${message}${click}`, window ? this.termsAction() : undefined);
+  }
+
+  termsAction() {
+    return { label: READ_TERMS, run: () => this.readTerms() };
+  }
+
+  readTerms() {
+    const again = this.termsAction();
+    return this.guarded("Read and accept the terms", async () => {
+      const { program, prefixArgs } = this.program();
+      this.log("The arkguard program shows its terms of use in its own window. Read them to the end; only you can accept them there.");
+      try {
+        const { body, stderr } = await callCli(
+          { program, prefixArgs, args: ["setup", "--json"], cwd: path.dirname(program), timeoutMs: this.timeouts.terms },
+          [0],
+        );
+        this.logStderr(stderr);
+        shapes.termsDone(body);
+      } catch (error) {
+        const tooOld = error.kind === "no-output" && error.exitCode === EXIT_USAGE;
+        if (error.kind !== "terms" && !tooOld) {
+          throw error;
+        }
+        this.logStderr(error.stderr);
+        this.log(tooOld ? "This arkguard program is older than the extension and has no window for the terms." : `The terms are not accepted: ${error.programMessage}`);
+        this.terminalLine(["license"]);
+        this.notify(
+          "warning",
+          `The ArkadianGuard terms are not accepted yet, so its commands do not run.${tooOld ? " This arkguard program is too old to show them in a window." : ""} The command to read and accept them in your own terminal is in the ArkadianGuard output.`,
+          tooOld ? undefined : again,
+        );
+        return;
+      }
+      this.log("The terms are accepted.");
+      this.notify("info", "The ArkadianGuard terms are accepted. Now run your command again.");
+    }, again);
   }
 
   async guarded(what, job, again) {
@@ -236,11 +276,12 @@ class Commands {
     this.log(present.checkLines(folder, id, outcome, places.text));
     this.output.show(true);
     const verdict = outcome.report.verdict;
-    const unread = present.notCheckedText(outcome);
+    const first = present.notCheckedFirst(outcome);
     if (present.nothingChanged(outcome)) {
+      const unread = present.notCheckedText(outcome);
       this.notify(
         "warning",
-        `ArkadianGuard found no change since snapshot ${id} in the files it can read, so there was nothing to check.${unread}${present.warningText(outcome.warnings)}`,
+        `${first}ArkadianGuard found no change since snapshot ${id} in the files it can read, so there was nothing to check.${unread}${present.warningText(outcome.warnings)}`,
       );
       return;
     }
@@ -249,7 +290,8 @@ class Commands {
       critical.done = ack.paths;
     }
     const unused = ack && ack.id !== verdict.change_set_id ? " The files changed again, so your confirmation was not used." : "";
-    const message = `ArkadianGuard verdict: ${present.verdictText(outcome, critical)}${unused}${present.criticalText(critical)}${unread}${present.warningText(outcome.warnings)}`;
+    const verdictText = present.verdictText(outcome, critical);
+    const message = `${first}ArkadianGuard verdict: ${verdictText}${unused}${present.criticalText(critical)}${present.notCheckedText(outcome, verdictText)}${present.warningText(outcome.warnings)}`;
     this.notify(
       verdict.color === "green" ? (outcome.warnings.length > 0 ? "warning" : "info") : verdict.color === "yellow" ? "warning" : "error",
       message,

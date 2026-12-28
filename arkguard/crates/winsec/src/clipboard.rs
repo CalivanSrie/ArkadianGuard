@@ -254,92 +254,18 @@ mod live_tests {
     #![allow(unsafe_code, clippy::unwrap_used, clippy::expect_used)]
     use super::{PRIVATE_CLIPBOARD_FORMATS, copy_text_private};
     use crate::WinSecError;
-    use std::sync::{Mutex, MutexGuard, mpsc};
-    use windows_sys::Win32::Foundation::{GENERIC_ALL, HGLOBAL};
+    use crate::hidden::{Isolated, serial};
+    use std::sync::mpsc;
+    use windows_sys::Win32::Foundation::HGLOBAL;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
         RegisterClipboardFormatW,
     };
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-    use windows_sys::Win32::System::StationsAndDesktops::{
-        CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW,
-        GetProcessWindowStation, GetThreadDesktop, HDESK, HWINSTA, SetProcessWindowStation,
-        SetThreadDesktop,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::WINSTA_ALL_ACCESS;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
-    }
-
-    struct Isolated {
-        old_station: HWINSTA,
-        old_desktop: HDESK,
-        station: HWINSTA,
-        desktop: HDESK,
-    }
-
-    impl Isolated {
-        fn enter() -> Isolated {
-            let (old_station, old_desktop) = unsafe {
-                (
-                    GetProcessWindowStation(),
-                    GetThreadDesktop(GetCurrentThreadId()),
-                )
-            };
-            assert!(!old_station.is_null() && !old_desktop.is_null());
-            let access = u32::try_from(WINSTA_ALL_ACCESS).unwrap();
-            let station =
-                unsafe { CreateWindowStationW(std::ptr::null(), 0, access, std::ptr::null()) };
-            assert!(
-                !station.is_null(),
-                "cannot create the test window station: {}",
-                std::io::Error::last_os_error()
-            );
-            let mut isolated = Isolated {
-                old_station,
-                old_desktop,
-                station,
-                desktop: std::ptr::null_mut(),
-            };
-            assert_ne!(unsafe { SetProcessWindowStation(station) }, 0);
-            let desk_name = wide("arkguard-test");
-            isolated.desktop = unsafe {
-                CreateDesktopW(
-                    desk_name.as_ptr(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    0,
-                    GENERIC_ALL,
-                    std::ptr::null(),
-                )
-            };
-            assert!(
-                !isolated.desktop.is_null(),
-                "cannot create the test desktop"
-            );
-            assert_ne!(
-                unsafe { SetThreadDesktop(isolated.desktop) },
-                0,
-                "cannot move the thread to the test desktop"
-            );
-            isolated
-        }
-    }
-
-    impl Drop for Isolated {
-        fn drop(&mut self) {
-            unsafe {
-                SetThreadDesktop(self.old_desktop);
-                SetProcessWindowStation(self.old_station);
-                if !self.desktop.is_null() {
-                    CloseDesktop(self.desktop);
-                }
-                CloseWindowStation(self.station);
-            }
-        }
     }
 
     fn read_format(format: u32) -> Option<Vec<u8>> {
@@ -387,11 +313,6 @@ mod live_tests {
         unsafe { GetClipboardSequenceNumber() }
     }
 
-    fn serial() -> MutexGuard<'static, ()> {
-        static LIVE: Mutex<()> = Mutex::new(());
-        LIVE.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     fn assert_real_clipboard_untouched(before: u32) {
         assert_eq!(
             before,
@@ -422,11 +343,11 @@ mod live_tests {
         {
             let isolated = Isolated::enter();
             copy_text_private("ARKGUARD-FAKE first").unwrap();
-            let desktop = isolated.desktop as usize;
+            let desktop = isolated.desktop();
             let (held_tx, held_rx) = mpsc::channel();
             let (release_tx, release_rx) = mpsc::channel::<()>();
             let holder = std::thread::spawn(move || {
-                assert_ne!(unsafe { SetThreadDesktop(desktop as HDESK) }, 0);
+                Isolated::join(desktop);
                 assert_ne!(unsafe { OpenClipboard(std::ptr::null_mut()) }, 0);
                 held_tx.send(()).unwrap();
                 release_rx.recv().unwrap();

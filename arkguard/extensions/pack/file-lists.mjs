@@ -13,6 +13,30 @@ export const KNOWN_EXAMPLES = Object.freeze({ "arkguard.exe": Object.freeze(["/h
 const noticesOf = (folder) => [`third-party/${folder}/THIRD-PARTY-NOTICES.txt`, `third-party/${folder}/third-party/rust-std-COPYRIGHT-library.html`];
 const inside = (folder, names) => names.map((name) => `${folder}/${name}`);
 
+const EDITOR = Object.freeze([
+  "[Content_Types].xml",
+  "extension.vsixmanifest",
+  ...inside("extension", [
+    "README.md",
+    "media/icon.png",
+    "native/arkguard-engine.mjs",
+    "native/arkguard_wasm.wasm",
+    "package.json",
+    "src/cli.js",
+    "src/commands.js",
+    "src/diagnostics.js",
+    "src/engine.js",
+    "src/extension.js",
+    "src/present.js",
+    "src/scope.js",
+    "src/settings.js",
+    "src/shapes.js",
+    "src/words.js",
+    ...LEGAL.map((name) => (name === "LICENSE" ? "LICENSE.txt" : name)),
+    ...noticesOf("engine"),
+  ]),
+]);
+
 export const PACKAGE_FILES = Object.freeze({
   browser: Object.freeze([
     "README.md",
@@ -47,31 +71,8 @@ export const PACKAGE_FILES = Object.freeze({
     ...LEGAL,
     ...noticesOf("engine"),
   ]),
-  vscode: Object.freeze([
-    "[Content_Types].xml",
-    "extension.vsixmanifest",
-    ...inside("extension", [
-      "README.md",
-      "media/icon.png",
-      "native/arkguard-engine.mjs",
-      "native/arkguard.exe",
-      "native/arkguard_wasm.wasm",
-      "package.json",
-      "src/cli.js",
-      "src/commands.js",
-      "src/diagnostics.js",
-      "src/engine.js",
-      "src/extension.js",
-      "src/present.js",
-      "src/scope.js",
-      "src/settings.js",
-      "src/shapes.js",
-      "src/words.js",
-      ...LEGAL.map((name) => (name === "LICENSE" ? "LICENSE.txt" : name)),
-      ...noticesOf("engine"),
-      ...noticesOf("program"),
-    ]),
-  ]),
+  vscode: Object.freeze([...EDITOR, ...inside("extension", ["native/arkguard.exe", ...noticesOf("program")])]),
+  vscodeScan: EDITOR,
   plugin: Object.freeze(
     inside("arkguard", [
       ".claude-plugin/plugin.json",

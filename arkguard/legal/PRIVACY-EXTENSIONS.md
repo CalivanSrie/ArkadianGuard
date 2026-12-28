@@ -1,6 +1,6 @@
 # ArkadianGuard Extensions Privacy Notice
 
-Version 4 · 2026-12-28 · applies to the ArkadianGuard extensions `0.9.0-*` (shown as `0.9.0` in extension stores · Pre-release / Non-official): the browser extension, the editor extension (VS Code and Antigravity IDE) and the Claude Code plugin
+Version 5 · 2026-12-29 · applies to the ArkadianGuard extensions `0.9.*` (shown without the label in extension stores, for example `0.9.1` · Pre-release / Non-official): the browser extension, the editor extension (VS Code and Antigravity IDE) and the Claude Code plugin
 
 - **Who is responsible**: Natthaphak Phongsakhot, a natural person in Thailand, operating under the ArkadianHaus brand
 - **Contact**: `legal@arkadianguard.com` · please start the subject with `[PRIVACY]`

@@ -158,6 +158,14 @@ fn hidden_behind_link(root: &Path, link: &Path) -> Option<&'static str> {
 }
 
 fn project_settings(root: &Path) -> Vec<String> {
+    checked_settings(root, PROJECT_SETTING_KEYS, true)
+}
+
+pub(crate) fn project_environment(root: &Path) -> Vec<String> {
+    checked_settings(root, &["env"], false)
+}
+
+fn checked_settings(root: &Path, keys: &[&str], with_bypass: bool) -> Vec<String> {
     let mut found = Vec::new();
     let dir = root.join(".claude");
     if is_special(&dir) {
@@ -187,7 +195,7 @@ fn project_settings(root: &Path) -> Vec<String> {
             ));
             continue;
         };
-        for key in PROJECT_SETTING_KEYS {
+        for key in keys {
             let set = value.get(*key).is_some_and(|v| {
                 !(v.is_null()
                     || v == &serde_json::Value::Bool(false)
@@ -197,11 +205,11 @@ fn project_settings(root: &Path) -> Vec<String> {
                 found.push(format!(".claude\\{name} sets {key}"));
             }
         }
-        if value
+        let bypass = value
             .pointer("/permissions/defaultMode")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| m.eq_ignore_ascii_case("bypassPermissions"))
-        {
+            .is_some_and(|m| m.eq_ignore_ascii_case("bypassPermissions"));
+        if with_bypass && bypass {
             found.push(format!(
                 ".claude\\{name} sets permissions.defaultMode bypassPermissions"
             ));
@@ -573,6 +581,18 @@ pub struct InitView {
     pub preset: Option<agent_ops::PresetAdded>,
 }
 
+pub(crate) fn known_agent(agent: &str) -> Result<(), OpError> {
+    if agent == AGENT {
+        return Ok(());
+    }
+    Err(OpError::new(
+        ErrorKind::Input,
+        format!(
+            "--agent {agent:?} is not supported — this build supports {AGENT} (others are on the roadmap)"
+        ),
+    ))
+}
+
 pub fn init(
     env: &Env,
     root: &WorkspaceRoot,
@@ -592,14 +612,7 @@ pub fn init_with(
     allow_shrink: bool,
 ) -> Result<InitView, OpError> {
     crate::ws_link::refuse_if_shared(env, root)?;
-    if agent != AGENT {
-        return Err(OpError::new(
-            ErrorKind::Input,
-            format!(
-                "--agent {agent:?} is not supported — this build supports {AGENT} (others are on the roadmap)"
-            ),
-        ));
-    }
+    known_agent(agent)?;
     let asked = quota.map(parse_quota).transpose()?;
     let wid = workspace_id(root);
     let path = setup_file(env, &wid);
@@ -852,6 +865,10 @@ fn engine_reason(v: &crate::agent_policy::AgentVerdict) -> String {
     format!("{} {} — {}", v.decision, v.rule_id, v.reason)
 }
 
+pub fn input_hash(input: &serde_json::Value) -> String {
+    crate::digest::sha256_hex(input.to_string().as_bytes())
+}
+
 pub fn hook(env: &Env, root: &WorkspaceRoot, input: &[u8]) -> Result<HookView, OpError> {
     let mut view = decide(env, root, input)?;
     refuse_when_asks_are_skipped(&mut view, input);
@@ -869,7 +886,7 @@ pub fn hook(env: &Env, root: &WorkspaceRoot, input: &[u8]) -> Result<HookView, O
     }
     let input_sha256 = serde_json::from_slice::<serde_json::Value>(input)
         .ok()
-        .and_then(|v| v.get("tool_input").map(crate::ai_chat::input_hash));
+        .and_then(|v| v.get("tool_input").map(input_hash));
     record_hook(env, root, &mut view, input_sha256, |record| {
         crate::agent_service::report(record, now_unix_ms()).map(|_| ())
     });
@@ -1029,6 +1046,13 @@ pub fn is_post_tool_call(input: &[u8]) -> bool {
     top_level_event(input).as_deref() == Some("PostToolUse")
 }
 
+pub(crate) fn is_after_a_tool_call(input: &[u8]) -> bool {
+    matches!(
+        top_level_event(input).as_deref(),
+        Some("PostToolUse" | "PostToolUseFailure")
+    )
+}
+
 fn withhold_value(value: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
@@ -1154,7 +1178,7 @@ fn refuse_when_asks_are_skipped(view: &mut HookView, input: &[u8]) {
     }
 }
 
-fn set_up_parent(env: &Env, root: &WorkspaceRoot) -> Option<WorkspaceRoot> {
+pub(crate) fn set_up_parent(env: &Env, root: &WorkspaceRoot) -> Option<WorkspaceRoot> {
     root.path().ancestors().skip(1).find_map(|folder| {
         let parent = WorkspaceRoot::open(folder).ok()?;
         let parent = crate::ws_link::resolve(env, parent).ok()?;
@@ -1195,7 +1219,7 @@ fn read_plugin_call(input: &[u8]) -> Result<HookCall, OpError> {
     agent_claude::read_call(input).map_err(|e| OpError::new(ErrorKind::Input, e))
 }
 
-fn powershell_quoted(word: &str) -> String {
+pub(crate) fn powershell_quoted(word: &str) -> String {
     let mut out = String::from("'");
     for c in word.chars() {
         if c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c) {
@@ -1250,7 +1274,8 @@ fn not_set_up(env: &Env, root: &WorkspaceRoot, input: &[u8]) -> Result<HookView,
     view.rule = Some(NOT_SET_UP.to_owned());
     view.what.clone_from(&call.tool);
     view.answer = Answer::Ask(format!(
-        "{shown} is not set up for ArkadianGuard, so this call is not checked by its rules (secrets in results are still replaced) — to have it check this folder, the user runs in their own terminal: arkguard init --workspace \"{shown}\" --agent {AGENT}{line}"
+        "{shown} is not set up for ArkadianGuard, so this call is not checked by its rules (secrets in results are still replaced) — to have it check this folder, the user runs in their own terminal: arkguard init --workspace {} --agent {AGENT}{line}",
+        powershell_quoted(&shown)
     ));
     refuse_when_asks_are_skipped(&mut view, input);
     Ok(view)
@@ -2856,6 +2881,7 @@ mod tests {
             "arkguard workspace \u{201C}unlink\u{201D}",
             "arkguard log \u{2018}export\u{2019} audit",
             "arkguard \u{201A}workspace\u{201B} unlink",
+            "arkguard \u{201C}setup\u{201D} --workspace .",
         ] {
             let as_written = crate::agent_policy::matching_rule_ids(rules, &demo, command, "");
             assert!(
@@ -2908,6 +2934,8 @@ mod tests {
         init(env, root, ".", AGENT, None).unwrap();
         for command in [
             "arkguard -w \"a;b\" vault restore 0123456789abcdef",
+            "arkguard setup",
+            "arkguard -w \"a;b\" setup --agent claude-code",
             "arkguard --workspace \"a;b\" redaction set personal off",
             "arkguard --workspace 'a&b c|d' policy rules import x --confirm 0123456789abcdef",
             "cmd /carkguard policy rules clear",
@@ -4176,6 +4204,25 @@ mod tests {
             why.contains(&powershell_line(&exe, &["init"]))
                 && why.contains(&powershell_quoted(&root.display())),
             "{why}"
+        );
+    }
+
+    #[test]
+    fn cc_18_a_folder_name_cannot_run_when_the_short_command_is_pasted() {
+        let s = env_setup();
+        let folder = s.root.path().join("a $(calc) `b` it's");
+        std::fs::create_dir(&folder).unwrap();
+        let read = hook_json("Read", json!({"file_path": folder.join("a.txt")}), &folder);
+        let Answer::Ask(why) = plugin_hook(&s.env, &folder, &read).unwrap().answer else {
+            panic!("a folder that is not set up must ask")
+        };
+        let shown = WorkspaceRoot::open(&folder).unwrap().display();
+        assert!(!why.contains('"'), "{why}");
+        assert_eq!(
+            why.matches(&format!("--workspace {}", powershell_quoted(&shown)))
+                .count(),
+            2,
+            "the short and the full command: {why}"
         );
     }
 

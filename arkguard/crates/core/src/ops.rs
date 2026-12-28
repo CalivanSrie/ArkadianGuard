@@ -36,7 +36,7 @@ pub use crate::apply::{
 };
 pub use crate::{
     agent_adapter as adapter, agent_approve as approve, agent_ops as agent,
-    agent_service as service, context, diag, redaction, ws_link,
+    agent_service as service, context, diag, redaction, setup, ws_link,
 };
 
 const MAX_LABEL_CHARS: usize = 200;
@@ -1169,6 +1169,18 @@ pub struct LicenseAccepted {
 }
 
 pub fn license_accept(env: &Env, code: &str) -> Result<LicenseAccepted, OpError> {
+    accept_terms(env, code, "accepted with its code")
+}
+
+pub(crate) fn license_accept_in_window(env: &Env) -> Result<LicenseAccepted, OpError> {
+    accept_terms(
+        env,
+        &license::info().accept_code,
+        "accepted in the ArkadianGuard window, where Accept turns on only after the end of the text was on screen",
+    )
+}
+
+fn accept_terms(env: &Env, code: &str, how: &str) -> Result<LicenseAccepted, OpError> {
     let acceptance = license::accept(&env.dirs, code).map_err(|e| match e {
         license::LicenseError::WrongCode => OpError::new(ErrorKind::Input, e.to_string()),
         license::LicenseError::Io { .. } => OpError::new(ErrorKind::Storage, e.to_string()),
@@ -1179,11 +1191,15 @@ pub fn license_accept(env: &Env, code: &str) -> Result<LicenseAccepted, OpError>
             action: "license-accept".to_owned(),
             input_hash: Some(acceptance.sha256.clone()),
             result: "accepted".to_owned(),
-            detail: Some(format!("{} {}", acceptance.license, acceptance.version)),
+            detail: Some(format!(
+                "{} {} · {how}",
+                acceptance.license, acceptance.version
+            )),
             ..AuditRecord::default()
         },
         &mut warnings,
     );
+    setup::forget_sessions(env);
     Ok(LicenseAccepted {
         acceptance,
         warnings,
@@ -1196,9 +1212,9 @@ pub fn platform_refusal(is_windows: bool) -> Option<OpError> {
     (!is_windows).then(|| OpError::new(ErrorKind::Platform, PLATFORM_REFUSAL))
 }
 
-pub fn require_license(env: &Env) -> Result<(), OpError> {
-    let why = match license::status(&env.dirs) {
-        license::LicenseStatus::Accepted { .. } => return Ok(()),
+pub(crate) fn terms_problem(status: &license::LicenseStatus) -> String {
+    match status {
+        license::LicenseStatus::Accepted { .. } => "accepted".to_owned(),
         license::LicenseStatus::NotAccepted => "not accepted yet".to_owned(),
         license::LicenseStatus::Changed { previous_version } => {
             format!("the text changed from the version accepted before ({previous_version})")
@@ -1206,7 +1222,15 @@ pub fn require_license(env: &Env) -> Result<(), OpError> {
         license::LicenseStatus::Unreadable { detail } => {
             format!("cannot read the acceptance record ({detail})")
         }
-    };
+    }
+}
+
+pub fn require_license(env: &Env) -> Result<(), OpError> {
+    let status = license::status(&env.dirs);
+    if status.accepted() {
+        return Ok(());
+    }
+    let why = terms_problem(&status);
     let how = match env.channel {
         Channel::Cli => "arkguard license",
         Channel::Gui => "the \"Terms of Use\" page of the screen",

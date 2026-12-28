@@ -133,4 +133,9 @@ function checkOutcome(body, exitCode) {
   return body;
 }
 
-module.exports = { isObject, isId, snapshotList, createPlan, created, rollbackPreview, rollbackOutcome, rollbackExit, checkOutcome };
+function termsDone(body) {
+  need(body.terms === "done-now" || body.terms === "done-before", "terms");
+  return body;
+}
+
+module.exports = { isObject, isId, termsDone, snapshotList, createPlan, created, rollbackPreview, rollbackOutcome, rollbackExit, checkOutcome };

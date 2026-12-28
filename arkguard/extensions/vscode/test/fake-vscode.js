@@ -124,7 +124,7 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
     trust: new Emitter(),
   };
   const calls = { info: [], warning: [], error: [], quickPick: [], inputBox: [], clipboard: [] };
-  const answers = { quickPick: [], inputBox: [], warning: [] };
+  const answers = { quickPick: [], inputBox: [], warning: [], error: [] };
   const handlers = new Map();
   const collections = [];
   const outputs = [];
@@ -183,7 +183,7 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
       },
       showErrorMessage: async (message, ...rest) => {
         calls.error.push({ message, rest });
-        return undefined;
+        return answer(answers.error, undefined);
       },
       showQuickPick: async (items, options) => {
         const resolved = await items;

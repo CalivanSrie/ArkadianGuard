@@ -13,6 +13,7 @@ export const REPO_ROOT = path.resolve(here, "..", "..");
 export const DEFAULT_PARTS = path.join(REPO_ROOT, "target", "dist", "extension-parts");
 export const DEFAULT_OUT = path.join(REPO_ROOT, "target", "dist", "extension-packages");
 export const PLATFORM = "win32-x64";
+export const SCAN_ONLY = "scan-only";
 const MAKE_PARTS = "make the parts again with: cargo xtask extension-parts";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -141,11 +142,12 @@ async function browserFiles(parts) {
 
 const xml = (text) => String(text).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 
-function vsixManifest(manifest) {
+function vsixManifest(manifest, target) {
+  const platform = target === null ? "" : ` TargetPlatform="${target}"`;
   return `<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="${xml(manifest.name)}" Version="${xml(manifest.version)}" Publisher="${xml(manifest.publisher)}" TargetPlatform="${PLATFORM}"/>
+    <Identity Language="en-US" Id="${xml(manifest.name)}" Version="${xml(manifest.version)}" Publisher="${xml(manifest.publisher)}"${platform}/>
     <DisplayName>${xml(manifest.displayName)}</DisplayName>
     <Description xml:space="preserve">${xml(manifest.description)}</Description>
     <Tags>${xml(manifest.keywords.join(","))}</Tags>
@@ -200,7 +202,7 @@ function contentTypes(files) {
 `;
 }
 
-export async function vscodeFiles(parts, storeVersion = null) {
+export async function vscodeFiles(parts, storeVersion = null, target = PLATFORM) {
   const root = path.join(REPO_ROOT, "extensions", "vscode");
   const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
   const own = await filesIn(root, "", (name) => ["native", "test", "node_modules", ".gitignore"].includes(name));
@@ -209,14 +211,15 @@ export async function vscodeFiles(parts, storeVersion = null) {
     manifest.version = storeVersion;
     own.find((file) => file.name === "package.json").bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
   }
+  const program = target === PLATFORM;
   const native = [
-    { name: "native/arkguard.exe", bytes: part(parts, "arkguard.exe") },
+    ...(program ? [{ name: "native/arkguard.exe", bytes: part(parts, "arkguard.exe") }] : []),
     { name: "native/arkguard_wasm.wasm", bytes: part(parts, "arkguard_wasm.wasm") },
     { name: "native/arkguard-engine.mjs", bytes: await readFile(path.join(REPO_ROOT, "extensions", "engine", "arkguard-engine.mjs")) },
   ];
   const legal = (await legalFiles()).map((file) => (file.name === "LICENSE" ? { ...file, name: "LICENSE.txt" } : file));
-  const inside = under("extension", [...own, ...native, ...legal, ...notices(parts, ["engine", "program"])]);
-  const files = [...inside, { name: "extension.vsixmanifest", bytes: Buffer.from(vsixManifest(manifest)) }];
+  const inside = under("extension", [...own, ...native, ...legal, ...notices(parts, program ? ["engine", "program"] : ["engine"])]);
+  const files = [...inside, { name: "extension.vsixmanifest", bytes: Buffer.from(vsixManifest(manifest, target)) }];
   return { version, files: [...files, { name: "[Content_Types].xml", bytes: Buffer.from(contentTypes(files)) }] };
 }
 
@@ -239,6 +242,7 @@ export async function pack({ parts = DEFAULT_PARTS, out = DEFAULT_OUT, source = 
     browser: await browserFiles(read),
     vscode: await vscodeFiles(read),
     plugin: await pluginFiles(read),
+    vscodeScan: await vscodeFiles(read, null, null),
   };
   const versions = new Set(Object.values(made).map((item) => item.version));
   if (versions.size !== 1) {
@@ -252,6 +256,7 @@ export async function pack({ parts = DEFAULT_PARTS, out = DEFAULT_OUT, source = 
     { file: `arkadianguard-browser-${version}.zip`, files: made.browser.files, listed: PACKAGE_FILES.browser },
     { file: `arkadianguard-vscode-${version}-${PLATFORM}.vsix`, files: made.vscode.files, listed: PACKAGE_FILES.vscode },
     { file: `arkadianguard-claude-code-${version}-${PLATFORM}.zip`, files: made.plugin.files, listed: PACKAGE_FILES.plugin },
+    { file: `arkadianguard-vscode-${version}-${SCAN_ONLY}.vsix`, files: made.vscodeScan.files, listed: PACKAGE_FILES.vscodeScan },
   ];
   for (const item of packages) {
     checkNoLocalData(item.file, item.files, computer);

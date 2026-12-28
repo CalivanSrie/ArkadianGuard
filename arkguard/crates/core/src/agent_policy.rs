@@ -3699,6 +3699,69 @@ mod tests {
     }
 
     #[test]
+    fn apr_3_an_agent_needs_the_user_to_open_the_setup_window() {
+        let rules = RuleSet::builtin().unwrap();
+        let ws = win();
+        let own = |command: &str| {
+            matching_rule_ids(rules, &ws, command, "")
+                .iter()
+                .any(|id| id.starts_with("RULE-SELF-POLICY"))
+        };
+        for command in [
+            "arkguard setup",
+            "arkguard.exe setup",
+            "ARKGUARD SETUP",
+            "arkguard setup --workspace C:\\w --agent claude-code",
+            "arkguard --json setup",
+            "arkguard -w . setup",
+            "arkguard --workspace \"a b\" setup",
+            "arkguard -w \"a;b\" setup",
+            "arkguard -w \"a;b\" \"setup\"",
+            "arkguard -w \"a;b\" se^tup",
+            "arkguard -w \"a;b\" s\"et\"up",
+            "arkguard 'setup'",
+            "arkguard se`tup",
+            "ark^guard setup",
+            "C:\\tools\\arkguard.exe setup",
+            "& 'C:\\a b\\native\\arkguard.exe' setup --workspace 'C:\\w'",
+            "cmd /c arkguard setup",
+            "cmd /carkguard setup",
+            "echo x; arkguard setup",
+            "echo x && arkguard setup&",
+            "start arkguard setup",
+            "arkguard ('setup')",
+            "arkguard set?p",
+        ] {
+            assert!(own(command), "{command}");
+            assert!(
+                decide(&ws, command, ".").decision >= Decision::RequireApproval,
+                "{command}"
+            );
+        }
+        for same in ["license", "init", "setup"] {
+            assert_eq!(
+                decide(&ws, &format!("arkguard {same}"), ".").rule_id,
+                "RULE-SELF-POLICY-APPROVAL",
+                "{same}"
+            );
+        }
+        for command in [
+            "npm run setup",
+            "./setup.sh",
+            "python setup.py",
+            "git add setup",
+            "arkguard scan",
+            "arkguard check --since x --scope setup.py",
+            "arkguard activity --search setups",
+            "arkguard scan; npm run setup",
+            "myarkguard setup",
+            "arkguard-setup --help",
+        ] {
+            assert!(!own(command), "{command}");
+        }
+    }
+
+    #[test]
     fn agp_6_commands_that_hid_from_the_rules_now_wait_for_approval() {
         let ws = win();
         for cmd in [

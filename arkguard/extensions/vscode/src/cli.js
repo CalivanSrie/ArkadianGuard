@@ -3,6 +3,7 @@
 const childProcess = require("node:child_process");
 const { MAX_OUTPUT_BYTES, MAX_STDERR_BYTES, READ_TIMEOUT_MS } = require("./settings");
 
+const EXIT_USAGE = 64;
 const EXIT_REFUSED = 77;
 const TERMS_PREFIX = "Terms of Use";
 const TERMS_KIND = "terms";
@@ -20,6 +21,8 @@ const CHILD_ENV_KEYS = [
   "LOCALAPPDATA",
   "APPDATA",
   "ARKGUARD_HOME",
+  "ARKGUARD_NO_WINDOW",
+  "CI",
   "XDG_CONFIG_HOME",
   "GIT_CONFIG_GLOBAL",
   "GIT_CONFIG_SYSTEM",
@@ -39,6 +42,8 @@ class CliError extends Error {
     this.kind = kind;
     this.exitCode = details.exitCode;
     this.stderr = details.stderr ?? "";
+    this.programMessage = details.programMessage;
+    this.hasTermsWindow = details.hasTermsWindow === true;
   }
 }
 
@@ -242,7 +247,7 @@ function errorFromBody(body, exitCode, stderr, program) {
     return new CliError(
       "terms",
       `${error.message}. Run "arkguard license" in your own terminal to read the terms; this extension never accepts them for you. "arkguard" stands for the full path: ${program}`,
-      { exitCode, stderr },
+      { exitCode, stderr, programMessage: error.message, hasTermsWindow: error.kind === TERMS_KIND },
     );
   }
   if (exitCode === EXIT_REFUSED && error.kind === PLATFORM_KIND) {
@@ -268,4 +273,4 @@ async function callCli(options, okExits) {
   return { code, body, stderr };
 }
 
-module.exports = { CliError, EXIT_REFUSED, CHILD_ENV_KEYS, WINDOWS_ADDED_ENV_KEYS, childEnv, runCli, callCli, parseBody, isTermsRefusal };
+module.exports = { CliError, EXIT_USAGE, EXIT_REFUSED, CHILD_ENV_KEYS, WINDOWS_ADDED_ENV_KEYS, childEnv, runCli, callCli, parseBody, isTermsRefusal };

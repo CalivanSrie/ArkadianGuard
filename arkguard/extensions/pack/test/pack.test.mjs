@@ -45,7 +45,7 @@ async function fakeParts(name, extra = {}) {
 }
 
 async function writeRecord(parts, changes) {
-  await writeFile(path.join(parts, "PARTS.json"), JSON.stringify({ record: 1, version: "0.9.0-alpha.1", commit: COMMIT, ...changes }));
+  await writeFile(path.join(parts, "PARTS.json"), JSON.stringify({ record: 1, version: "0.9.1-alpha.1", commit: COMMIT, ...changes }));
 }
 
 async function packerInACopy(name) {
@@ -87,13 +87,37 @@ test("pkg_1 the three packages hold what each extension needs, with the licence 
   }
   assert.ok(vscode.has("[Content_Types].xml"));
   const described = vscode.get("extension.vsixmanifest").toString("utf8");
-  assert.match(described, /Id="arkguard" Version="0\.9\.0-alpha\.1" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
+  assert.match(described, /Id="arkguard" Version="0\.9\.1-alpha\.1" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
   assert.match(described, /PreRelease" Value="true"/);
   assert.ok(![...vscode.keys()].some((name) => name.startsWith("extension/test/")));
 
   for (const name of [".claude-plugin/plugin.json", "hooks/hooks.json", "native/arkguard.exe", "LICENSE", "NOTICE", "third-party/program/THIRD-PARTY-NOTICES.txt"]) {
     assert.ok(plugin.has(`arkguard/${name}`), name);
   }
+});
+
+test("pkg_9 the scan-only editor package is the editor package without the Windows program, for every system without a package of its own", async () => {
+  const program = Buffer.from("MZ only for Windows");
+  const { packages, version } = await pack({ parts: await fakeParts("scan-only", { "arkguard.exe": program }), out: path.join(root, "scan-only-out") });
+  const [whole, scan] = [packages[1], packages[3]];
+  assert.equal(scan.file, `arkadianguard-vscode-${version}-scan-only.vsix`);
+  const full = unzip(whole.bytes);
+  const files = unzip(scan.bytes);
+  const left = [...full.keys()].filter((name) => !files.has(name)).sort();
+  assert.deepEqual(left, ["extension/native/arkguard.exe", "extension/third-party/program/THIRD-PARTY-NOTICES.txt", "extension/third-party/program/third-party/rust-std-COPYRIGHT-library.html"]);
+  assert.deepEqual([...files.keys()].filter((name) => !full.has(name)), []);
+  const described = ["extension.vsixmanifest", "[Content_Types].xml"];
+  for (const [name, bytes] of files) {
+    assert.equal(bytes.includes(program), false, name);
+    if (!described.includes(name)) {
+      assert.deepEqual(bytes, full.get(name), name);
+    }
+  }
+  const manifest = files.get("extension.vsixmanifest").toString("utf8");
+  assert.equal(manifest, full.get("extension.vsixmanifest").toString("utf8").replace(' TargetPlatform="win32-x64"', ""));
+  assert.doesNotMatch(manifest, /TargetPlatform/);
+  assert.match(manifest, /PreRelease" Value="true"/);
+  assert.doesNotMatch(files.get("[Content_Types].xml").toString("utf8"), /\.exe/);
 });
 
 test("pkg_7 the editor package is laid out as the vsce tool lays it out, and every file it names is inside", async () => {
@@ -145,12 +169,12 @@ test("pkg_2 the same input gives the same bytes, and the listed hashes are the h
   await pack({ parts, out: first });
   await pack({ parts, out: second });
   const names = (await readdir(first)).sort();
-  assert.equal(names.length, 4);
+  assert.equal(names.length, 5);
   for (const name of names) {
     assert.deepEqual(await readFile(path.join(first, name)), await readFile(path.join(second, name)), name);
   }
   const sums = (await readFile(path.join(first, "SHA256SUMS.txt"), "utf8")).trim().split("\n");
-  assert.equal(sums.length, 3);
+  assert.equal(sums.length, 4);
   for (const line of sums) {
     const [hash, name] = line.split("  ");
     assert.equal(createHash("sha256").update(await readFile(path.join(first, name))).digest("hex"), hash);
@@ -199,7 +223,7 @@ test("pkg_4 a package refuses names that Windows or an unpacking program reads i
 test("pkg_1 every package carries the terms of use and a README", async () => {
   const { packages } = await pack({ parts: await fakeParts("documents"), out: path.join(root, "documents-out") });
   const terms = await readFile(path.join(REPO_ROOT, "legal", "TERMS-OF-USE.md"));
-  for (const [index, prefix] of ["", "extension/", "arkguard/"].entries()) {
+  for (const [index, prefix] of ["", "extension/", "arkguard/", "extension/"].entries()) {
     const files = unzip(packages[index].bytes);
     assert.deepEqual(files.get(`${prefix}legal/TERMS-OF-USE.md`), terms, packages[index].file);
     assert.ok(files.has(`${prefix}README.md`), packages[index].file);
@@ -247,7 +271,7 @@ test("pkg_5 a file that is not on a package's list stops the packing, and so doe
   const extraPart = await fakeParts("foreign-extra", { "program/left-over.pdb": "x" });
   await assert.rejects(packCopy({ parts: extraPart, out }), /not on its list.*left-over\.pdb/);
   await assert.rejects(readdir(out), { code: "ENOENT" });
-  assert.equal((await packCopy({ parts, out })).packages.length, 3);
+  assert.equal((await packCopy({ parts, out })).packages.length, 4);
   await rm(path.join(copy, "extensions", "vscode", "src", "shapes.js"));
   await assert.rejects(packCopy({ parts, out }), /lack files.*src\/shapes\.js/);
 });
@@ -360,7 +384,7 @@ test("pkg_3_a_user_folder_that_starts_with_punctuation_or_percent_encoding_is_fo
 test("pkg_3 words that only look like a user folder do not stop the packing", async () => {
   const text = 'C:\\Users\\<name>\\x %USERPROFILE%\\x C:\\Users\\%USERNAME% $HOME/x /home/$USER /home/ "home/page" https://example.test/users the users/groups list [A-Z]:\\\\{1,2}users\\\\{1,2}[^x]';
   const parts = await fakeParts("examples", { "engine/THIRD-PARTY-NOTICES.txt": text, "arkguard.exe": `MZ ${text} "/home/dev/app"` });
-  assert.equal((await pack({ parts, out: path.join(root, "examples-out") })).packages.length, 3);
+  assert.equal((await pack({ parts, out: path.join(root, "examples-out") })).packages.length, 4);
   const developer = await fakeParts("examples-text", { "engine/THIRD-PARTY-NOTICES.txt": "/home/dev/app" });
   await assert.rejects(pack({ parts: developer, out: path.join(root, "examples-text-out") }), /names a folder of a user/);
 });
@@ -395,7 +419,7 @@ test("pkg_6 parts are packed only when their record says which commit they come 
     "lost-file": /rust-std-COPYRIGHT-library\.html was not found/,
     "other-commit": /built from commit 0123456789abcdef.* but the source is at ffff/,
     uncommitted: /not committed.*\n.*cli\.js/,
-    "other-version": /version 0\.8\.0-dev, but the extensions are 0\.9\.0-alpha\.1/,
+    "other-version": /version 0\.8\.0-dev, but the extensions are 0\.9\.1-alpha\.1/,
   };
   assert.deepEqual(Object.keys(wanted).filter((name) => reasons[name] === null), []);
   for (const [name, pattern] of Object.entries(wanted)) {

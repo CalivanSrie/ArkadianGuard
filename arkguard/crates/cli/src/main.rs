@@ -1,15 +1,16 @@
 mod args;
 mod output;
+mod window;
 
 use args::{Ack, Command, Parsed, PatchArg, Source};
 use arkguard_core::agent_claude::{HOOK_TIMEOUT_SECONDS, MAX_HOOK_INPUT_BYTES};
 use arkguard_core::agent_policy::Decision;
 use arkguard_core::agent_rules;
 use arkguard_core::appdirs::display_path;
-use arkguard_core::local_history;
 use arkguard_core::log_export;
 use arkguard_core::logs::{self, Channel, DebugLog};
 use arkguard_core::ops::context::{self, ContextRequest};
+use arkguard_core::ops::setup::Surroundings;
 use arkguard_core::ops::{self, AckInput, CheckInput, CheckSource, Env, ErrorKind, OpError, diag};
 use arkguard_core::ops::{adapter, agent};
 use arkguard_core::paths::WorkspaceRoot;
@@ -446,18 +447,34 @@ fn execute(env: &Env, p: &Parsed) -> u8 {
     }
 }
 
+fn refuse_hook(why: OpError) -> Result<u8, OpError> {
+    match answer_withheld(&why.message) {
+        Some(true) => Ok(0),
+        Some(false) => Ok(settle_hook(output::EXIT_HOOK_BLOCK)),
+        None => Err(why),
+    }
+}
+
 fn dispatch(env: &Env, p: &Parsed) -> Result<u8, OpError> {
     let json = p.json;
     if !matches!(
         p.command,
-        Command::Help | Command::Version | Command::License { .. }
+        Command::Help | Command::Version | Command::License { .. } | Command::Setup { .. }
     ) {
-        ops::require_license(env).map_err(|mut e| {
-            if matches!(p.command, Command::Hook { .. }) {
-                e.message.push_str(&adapter::own_program_line(&["license"]));
+        match (ops::require_license(env), &p.command) {
+            (Ok(()), _) => {}
+            (Err(e), Command::Hook { project, .. }) => {
+                let notice = ops::setup::hook_notice(
+                    env,
+                    hook_input_bytes(),
+                    project.as_deref().or(p.workspace.as_deref()),
+                    Surroundings::now(env),
+                    &mut window::OwnProgram,
+                );
+                return refuse_hook(OpError::new(e.kind, notice));
             }
-            e
-        })?;
+            (Err(e), _) => return Err(e),
+        }
     }
     let code = match &p.command {
         Command::Help | Command::Version => 0,
@@ -481,6 +498,11 @@ fn dispatch(env: &Env, p: &Parsed) -> Result<u8, OpError> {
                 emit(json, || ops::to_json(&o), output::license_accepted(&o), 0)
             }
         },
+        Command::Setup { agent } => {
+            let mut desktop = window::Desktop::new(Surroundings::now(env), json);
+            let o = ops::setup::run(env, p.workspace.as_deref(), agent, &mut desktop)?;
+            emit(json, || ops::to_json(&o), output::setup(&o), 0)
+        }
         Command::Scan => {
             let o = ops::scan(env, &workspace(env, p)?)?;
             emit(json, || ops::to_json(&o), output::scan(&o), 0)
@@ -1064,17 +1086,6 @@ fn read_stdin_bytes(max: u64, what: &str) -> Result<Vec<u8>, OpError> {
     Ok(bytes)
 }
 
-fn history_point(env: &Env, root: &WorkspaceRoot, reason: &local_history::Reason, when: &str) {
-    match local_history::checkpoint(env, root, reason) {
-        Ok(Some(point)) => eprintln!("local history saved a point: {}", point.subject),
-        Ok(None) => {}
-        Err(e) => eprintln!(
-            "note: local history could not save a point {when} ({}) — the run goes on",
-            e.message
-        ),
-    }
-}
-
 fn run_agent(env: &Env, p: &Parsed, args: &[String]) -> Result<u8, OpError> {
     let root = workspace(env, p)?;
     let exe = std::env::current_exe().map_err(|e| {
@@ -1091,24 +1102,6 @@ fn run_agent(env: &Env, p: &Parsed, args: &[String]) -> Result<u8, OpError> {
         }
     });
     eprintln!("watch it live in another window: arkguard activity --follow");
-    if !local_history::settings(env, &root).asked {
-        eprintln!(
-            "note: local history is off for this project — turn it on in ArkadianGuard (History page) to save a point before and after each run"
-        );
-    }
-    let running = local_history::running(env, &root);
-    if let Err(e) = &running {
-        eprintln!(
-            "note: this run could not be marked for local history ({}) — a restore in ArkadianGuard is not blocked while it works",
-            e.message
-        );
-    }
-    history_point(
-        env,
-        &root,
-        &local_history::Reason::BeforeRun,
-        "before this run",
-    );
     eprintln!(
         "ArkadianGuard checks every tool call of Claude Code in {} (pre-release · decisions: ask / deny in Claude Code)",
         root.display()
@@ -1124,13 +1117,6 @@ fn run_agent(env: &Env, p: &Parsed, args: &[String]) -> Result<u8, OpError> {
             format!("cannot start {} ({e})", plan.program.display()),
         )
     })?;
-    history_point(
-        env,
-        &root,
-        &local_history::Reason::AfterRun,
-        "after this run",
-    );
-    drop(running);
     Ok(status
         .code()
         .and_then(|c| u8::try_from(c).ok())

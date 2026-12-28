@@ -2,13 +2,19 @@ mod accent;
 mod acl;
 mod authenticode;
 mod clipboard;
+mod desktop;
+mod detached;
 mod dllsearch;
 mod eventlog;
 mod folder;
 mod fsmove;
+#[cfg(all(windows, any(test, feature = "hidden-desktop")))]
+pub mod hidden;
 pub mod job;
 mod open;
 mod pipe;
+mod private;
+mod reader;
 
 pub use accent::{argb_to_rgb, system_accent};
 pub use acl::{
@@ -17,6 +23,8 @@ pub use acl::{
 };
 pub use authenticode::signer_of;
 pub use clipboard::{MAX_CLIPBOARD_TEXT_BYTES, PRIVATE_CLIPBOARD_FORMATS, copy_text_private};
+pub use desktop::{OnlyOne, claim_only_one, desktop_is_visible, is_claimed};
+pub use detached::{Detached, start_detached};
 pub use dllsearch::limit_dll_search_to_system32;
 pub use eventlog::{event_read, event_write};
 pub use folder::{make_folder_in, remove_in_folder, rename_in_folder, write_in_folder};
@@ -25,6 +33,8 @@ pub use open::{open_ordinary, open_without_following};
 pub use pipe::{
     PipeServer, bytes_waiting as pipe_bytes_waiting, connect as pipe_connect, pipe_name, user_sid,
 };
+pub use private::{read_private_file, write_new_private_file};
+pub use reader::{ReaderAnswer, ReaderPage, show_reader};
 
 use std::fmt;
 
@@ -56,13 +66,16 @@ impl fmt::Display for WinSecError {
             WinSecError::Unsupported => {
                 write!(
                     f,
-                    "this machine has no Windows DPAPI — the encrypted vault works only on Windows"
+                    "this machine has no Windows DPAPI — this part works only on Windows"
                 )
             }
             WinSecError::TooLarge { len } => {
                 write!(f, "data is {len} bytes, more than DPAPI accepts")
             }
-            WinSecError::Os { call, code } => write!(f, "{call} failed (Windows code {code})"),
+            WinSecError::Os { call, code } => {
+                let whose = if cfg!(windows) { "Windows" } else { "system" };
+                write!(f, "{call} failed ({whose} code {code})")
+            }
             WinSecError::ClipboardUnsupported => {
                 write!(
                     f,

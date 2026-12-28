@@ -49,6 +49,12 @@ try {
         if ($LASTEXITCODE -ne 0) { return }
         cargo test --locked -p arkguard-core --no-default-features
     }
+    Invoke-Step 'the program and its tests compile for Linux and macOS (PLAT-2)' {
+        foreach ($target in 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin') {
+            cargo clippy --locked -p arkguard-core -p arkguard-cli -p arkguard-winsec --all-targets --target $target -- -D warnings
+            if ($LASTEXITCODE -ne 0) { return }
+        }
+    }
     Invoke-Step 'WebAssembly engine + extension tests in Node (ARC-6)' {
         cargo clippy --locked -p arkguard-wasm --target wasm32-unknown-unknown --release -- -D warnings
         if ($LASTEXITCODE -ne 0) { return }
