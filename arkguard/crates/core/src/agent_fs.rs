@@ -10381,6 +10381,12 @@ mod tests {
         RuleSet::builtin().unwrap()
     }
 
+    #[cfg(unix)]
+    fn junction(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
     fn junction(link: &Path, target: &Path) {
         use std::os::windows::process::CommandExt;
         let ok = std::process::Command::new("cmd")

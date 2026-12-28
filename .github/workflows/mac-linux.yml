@@ -1,0 +1,62 @@
+name: Linux and macOS
+
+on:
+  push:
+    branches:
+      - test/mac-linux
+
+permissions: {}
+
+concurrency:
+  group: mac-linux
+  cancel-in-progress: true
+
+jobs:
+  extensions:
+    name: Extensions on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: arkguard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Engine as WebAssembly
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked -p arkguard-wasm --target wasm32-unknown-unknown --release
+      - name: Extension tests
+        run: |
+          mkdir -p target/tmp
+          node --version
+          find extensions -name '*.test.*js' -not -path '*/node_modules/*' -print0 | xargs -0 node --test
+
+  program:
+    name: Program on ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: arkguard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the tests
+        run: cargo test --locked --no-run -p arkguard-core -p arkguard-cli -p arkguard-winsec
+      - name: Program and engine tests
+        run: cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec

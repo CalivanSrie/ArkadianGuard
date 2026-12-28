@@ -360,11 +360,10 @@ mod imp {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn vlt_5_the_vault_folder_is_for_its_owner_only() {
         let dir = std::env::temp_dir().join(format!("arkguard-acl-owner-{}", std::process::id()));
