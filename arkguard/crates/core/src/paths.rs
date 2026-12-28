@@ -304,11 +304,7 @@ impl WorkspaceRoot {
         let abs = std::path::absolute(input).map_err(|e| RootError::Invalid {
             detail: e.to_string(),
         })?;
-        let local = matches!(
-            abs.components().next(),
-            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        );
-        if !local {
+        if !starts_on_this_machine(&abs) {
             return Err(RootError::NotLocalDrive);
         }
         let mut current = PathBuf::new();
@@ -329,9 +325,14 @@ impl WorkspaceRoot {
             return Err(RootError::NotADirectory);
         }
         let canonical = std::fs::canonicalize(&abs).map_err(io_error)?;
+        if abs.to_str().is_none() || canonical.to_str().is_none() {
+            return Err(RootError::Invalid {
+                detail: "a folder name on the way is not valid text".to_owned(),
+            });
+        }
         let given = abs.display().to_string();
         let actual = strip_verbatim(&canonical);
-        if !same_location(&given, &actual) {
+        if !same_location(Names::HERE, &given, &actual) {
             return Err(RootError::Redirected { given, actual });
         }
         let id = path_id_of(&actual);
@@ -398,8 +399,47 @@ fn opened_inside_on(
 }
 
 #[cfg(feature = "disk")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Names {
+    Windows,
+    MacOs,
+    Unix,
+}
+
+#[cfg(feature = "disk")]
+impl Names {
+    const HERE: Names = if cfg!(windows) {
+        Names::Windows
+    } else if cfg!(target_os = "macos") {
+        Names::MacOs
+    } else {
+        Names::Unix
+    };
+}
+
+#[cfg(feature = "disk")]
+fn starts_on_this_machine(abs: &Path) -> bool {
+    match abs.components().next() {
+        Some(Component::Prefix(p)) => {
+            matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        Some(Component::RootDir) => Names::HERE != Names::Windows,
+        _ => false,
+    }
+}
+
+#[cfg(feature = "disk")]
 pub(crate) fn path_id_of(display: &str) -> String {
-    crate::digest::sha256_hex(display.to_lowercase().as_bytes())[..16].to_owned()
+    path_id_on(Names::HERE, display)
+}
+
+#[cfg(feature = "disk")]
+fn path_id_on(names: Names, display: &str) -> String {
+    let text = match names {
+        Names::Windows => display.to_lowercase(),
+        Names::MacOs | Names::Unix => display.to_owned(),
+    };
+    crate::digest::sha256_hex(text.as_bytes())[..16].to_owned()
 }
 
 #[cfg(feature = "disk")]
@@ -423,7 +463,12 @@ pub(crate) fn strip_verbatim(path: &Path) -> String {
 }
 
 #[cfg(feature = "disk")]
-fn same_location(given: &str, actual: &str) -> bool {
+fn same_location(names: Names, given: &str, actual: &str) -> bool {
+    if names != Names::Windows {
+        let (given, actual) = (given.trim_end_matches('/'), actual.trim_end_matches('/'));
+        return given == actual
+            || (names == Names::MacOs && given.to_lowercase() == actual.to_lowercase());
+    }
     let norm = |s: &str| s.trim_end_matches('\\').to_lowercase();
     let (given, actual) = (norm(given), norm(actual));
     if given == actual {
@@ -594,10 +639,92 @@ mod tests {
             RootError::NotADirectory
         );
 
+        if cfg!(windows) {
+            assert_eq!(
+                WorkspaceRoot::open(Path::new(r"\\server\share\project")).unwrap_err(),
+                RootError::NotLocalDrive
+            );
+        }
+    }
+
+    #[test]
+    fn plat_3_folders_that_differ_only_in_case_are_two_folders_outside_windows() {
+        for names in [Names::MacOs, Names::Unix] {
+            assert_ne!(
+                path_id_on(names, "/work/App"),
+                path_id_on(names, "/work/app"),
+                "{names:?}"
+            );
+        }
         assert_eq!(
-            WorkspaceRoot::open(Path::new(r"\\server\share\project")).unwrap_err(),
-            RootError::NotLocalDrive
+            path_id_on(Names::Windows, r"C:\Work\App"),
+            path_id_on(Names::Windows, r"c:\work\app")
         );
+        assert!(!same_location(Names::Unix, "/work/App", "/work/app"));
+        assert!(same_location(Names::MacOs, "/work/App", "/work/app"));
+    }
+
+    #[test]
+    fn plat_3_outside_windows_a_folder_is_only_itself() {
+        for names in [Names::MacOs, Names::Unix] {
+            assert!(same_location(names, "/work/app/", "/work/app"));
+            assert!(same_location(names, "/", "/"));
+            for (given, actual) in [
+                ("/work/link/app", "/work/real/app"),
+                ("/work/PROGRA~1/app", "/work/program files/app"),
+                (r"/work\app", "/work/app"),
+                ("/work/app", "/work/app/deeper"),
+            ] {
+                assert!(
+                    !same_location(names, given, actual),
+                    "{names:?} {given} {actual}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_3_a_folder_reached_through_a_link_is_refused_on_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let real = base.join("real");
+        std::fs::create_dir_all(real.join("sub")).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        for through in [link.clone(), link.join("sub")] {
+            assert!(
+                matches!(
+                    WorkspaceRoot::open(&through),
+                    Err(RootError::ThroughSpecialEntry {
+                        entry: SpecialEntry::Link,
+                        ..
+                    })
+                ),
+                "{}",
+                through.display()
+            );
+        }
+        let opened = WorkspaceRoot::open(&real).unwrap();
+        assert_eq!(opened.path(), real);
+        assert_ne!(
+            opened.id(),
+            WorkspaceRoot::open(&real.join("sub")).unwrap().id()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plat_3_a_folder_name_that_is_not_text_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let odd = base.join(std::ffi::OsStr::from_bytes(b"app-\xff"));
+        std::fs::create_dir(&odd).unwrap();
+        assert!(matches!(
+            WorkspaceRoot::open(&odd),
+            Err(RootError::Invalid { .. })
+        ));
     }
 
     #[cfg(windows)]
@@ -637,6 +764,8 @@ mod tests {
 
     #[test]
     fn io_2_short_names_relax_only_their_own_component() {
+        let same_location =
+            |given: &str, actual: &str| super::same_location(Names::Windows, given, actual);
         assert!(same_location(r"C:\PROGRA~1\App", r"C:\Program Files\App"));
         assert!(same_location(
             r"C:\Users\DEVUSE~1\ws",

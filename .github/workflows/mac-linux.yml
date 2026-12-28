@@ -59,4 +59,4 @@ jobs:
       - name: Build the tests
         run: cargo test --locked --no-run -p arkguard-core -p arkguard-cli -p arkguard-winsec
       - name: Program and engine tests
-        run: cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec
+        run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec

@@ -376,7 +376,8 @@ test("vsc_3 the program gets only the environment it needs", async (t) => {
     assert.ok(!keys.includes(fold(key)), `the program got ${key}`);
   }
   const { CHILD_ENV_KEYS, WINDOWS_ADDED_ENV_KEYS, childEnv } = require("../src/cli");
-  const allowed = [...CHILD_ENV_KEYS, ...(windows ? WINDOWS_ADDED_ENV_KEYS : [])].map(fold);
+  const addedByTheSystem = { win32: WINDOWS_ADDED_ENV_KEYS, darwin: ["__CF_USER_TEXT_ENCODING"] }[process.platform] ?? [];
+  const allowed = [...CHILD_ENV_KEYS, ...addedByTheSystem].map(fold);
   assert.ok(keys.every((k) => allowed.includes(k)), record.envKeys.join(","));
   if (windows) {
     assert.equal(record.pathValue, childEnv().PATH);
