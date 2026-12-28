@@ -1,0 +1,50 @@
+# ArkadianGuard source
+
+The engine, the command line program and the three extensions of version `0.9.0-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
+
+## Layout
+
+| Folder | What it holds |
+|---|---|
+| `crates/core` | all the logic: policy engine, redaction, checks on changes, snapshots, ArkadianVault, logs, reports. No network code |
+| `crates/core/rules` | the rule files: secrets, agent policy, allowed commands, critical files |
+| `crates/cli` | the `arkguard` program: reads the arguments, calls the core, shows the answer |
+| `crates/winsec` | the Windows parts: encryption for the account, file permissions, event log, named pipe, clipboard |
+| `crates/wasm` | the text part of the engine as WebAssembly, for the editor scan and the browser extension |
+| `plugin/claude-code` | the Claude Code plugin: its manifest and hooks |
+| `extensions/vscode` | the extension for VS Code and Antigravity IDE |
+| `extensions/browser` | the browser extension for Chrome and Edge |
+| `extensions/engine` | the loader of the WebAssembly engine |
+| `extensions/pack` | the packers of the three extensions |
+| `legal` | the Terms of Use and the Extensions Privacy Notice that go into every package |
+| `fixtures`, `assets` | test data. Every secret in it is made up |
+| `crates/gui`, `ui` | three files of the paused desktop program that tests of the core still read |
+
+## Build
+
+You need Windows x64, [Rust](https://rustup.rs) (the version in `rust-toolchain.toml` is chosen for you) and [Node.js](https://nodejs.org) 22 or newer. Run these from this folder.
+
+The program:
+
+```powershell
+cargo build --locked -p arkguard-cli --release
+```
+
+It is `target\release\arkguard.exe`. The engine for the editor scan and the browser:
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo build --locked -p arkguard-wasm --target wasm32-unknown-unknown --release
+```
+
+How to try each extension from the source is in its own README: [Claude Code plugin](plugin/claude-code/README.md), [editor extension](extensions/vscode/README.md), [browser extension](extensions/browser/README.md).
+
+## Test
+
+```powershell
+pwsh -NoProfile -File scripts\check.ps1
+```
+
+It runs the formatter, `clippy`, every Rust test, the extension tests in Node, and the license and advisory checks. The last two need `cargo install cargo-deny cargo-audit`. On macOS and Linux the program refuses to run, so use Windows.
+
+Test names start with the rule they prove, for example `red_4_…` for redaction or `agp_13_…` for the agent policy. The code has no comments on purpose: names and tests say what it does.

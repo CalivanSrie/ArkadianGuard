@@ -1,0 +1,9 @@
+{
+  "name": "fixture",
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "scripts": {
+    "test": "pytest"
+  }
+}

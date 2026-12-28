@@ -1,0 +1,69 @@
+{
+  "workspace": "/home/dev/app",
+  "home": "/home/dev",
+  "rules": [
+    {
+      "id": "RULE-SECRET-LEAK-BLOCK",
+      "decision": "DENY",
+      "match": "path",
+      "pattern": "(?:(?:^|/)\\.env(?:\\.[0-9A-Za-z_-]+)*$|(?:^|/)id_(?:rsa|dsa|ecdsa|ed25519)$|private_key|\\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn)$|(?:^|/)\\.(?:npmrc|pypirc|netrc|pgpass|htpasswd|git-credentials)$|/\\.aws/credentials$|/\\.docker/config\\.json$|/\\.kube/config$|/\\.git/config$|(?:^|/)credentials\\.json$|(?:^|/)secrets?\\.(?:ya?ml|json|toml)$|(?:^|/)wp-config\\.php$|\\.tfstate$|^/etc/shadow$)",
+      "band": [
+        0.9,
+        0.99
+      ],
+      "reason": "Secret file. Agents are not allowed to read it.",
+      "matches": ".env, .env.* (any number of suffixes), id_rsa / id_dsa / id_ecdsa / id_ed25519, *.pem, *.key, *.p12, *.pfx, *.jks, *.keystore, *.kdbx, *.ppk, *.ovpn, .npmrc, .pypirc, .netrc, .pgpass, .htpasswd, .git-credentials, .aws/credentials, .docker/config.json, .kube/config, .git/config, credentials.json, secrets.yaml/json/toml, wp-config.php, *.tfstate, /etc/shadow",
+      "doc_en": "Secret and credential files. Reads that go through ArkadianGuard are blocked."
+    },
+    {
+      "id": "RULE-PATH-TRAVERSAL-BLOCK",
+      "decision": "DENY",
+      "match": "outside_workspace",
+      "band": [
+        0.9,
+        0.99
+      ],
+      "reason": "Resolves outside the workspace.",
+      "matches": "Any path whose canonical form is outside the workspace: ../, ..\\, %2e%2e/, absolute paths like /etc/… or C:\\…, ~/…",
+      "doc_en": "The path is decoded, backslashes are normalised and ../ segments are resolved first. Anything that lands outside the workspace is blocked."
+    },
+    {
+      "id": "RULE-DESTRUCTIVE-OR-NET-INTERCEPT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command",
+      "pattern": "(?:(?:^|[\\s;&|/(`])(?:rm|rmdir|unlink|shred|rimraf|del|erase)(?:[\\s;&|)`]|$)|(?:^|[\\s;&|/(`])rd\\s+/s|(?-u:\\b)remove-item(?-u:\\b)|(?-u:\\b)find(?-u:\\b)[^\\n]*\\s-(?:delete|exec\\s+rm)(?-u:\\b)|(?-u:\\b)git\\s+(?:clean(?-u:\\b)|reset\\s+--hard(?-u:\\b)|push(?-u:\\b))|(?-u:\\b)truncate\\s+-s|(?-u:\\b)format\\s+[a-z]:|(?-u:\\b)mkfs(?-u:\\b)|(?-u:\\b)dd\\s+if=|(?-u:\\b)shutil\\.rmtree(?-u:\\b)|(?-u:\\b)os\\.(?:remove|unlink|rmdir)(?-u:\\b)|(?-u:\\b)fs\\.(?:rm|unlink|rmdir)(?-u:\\b)|\\.(?:rmSync|rmdirSync|unlinkSync)(?-u:\\b)|(?:^|[\\s;&|/(`])(?:curl|wget|nc|ncat|netcat|scp|sftp|ftp|rsync|ssh|telnet|socat|nslookup|dig|iwr|irm|bitsadmin)(?:[\\s;&|)`]|$)|(?-u:\\b)invoke-(?:webrequest|restmethod)(?-u:\\b)|(?-u:\\b)start-bitstransfer(?-u:\\b)|(?-u:\\b)certutil(?-u:\\b)[^\\n]*-urlcache|(?-u:\\b)(?:urllib|http\\.client|http\\.server|socketserver)(?-u:\\b)|(?-u:\\b)requests\\.(?:get|post|put|delete|patch)(?-u:\\b)|(?-u:\\b)(?:npm|yarn|pnpm)\\s+publish(?-u:\\b)|(?-u:\\b)twine\\s+upload(?-u:\\b))",
+      "url_target": true,
+      "band": [
+        0.6,
+        0.85
+      ],
+      "reason": "Destructive or network command. Waiting for you to confirm.",
+      "matches": "Deletes: rm (with or without flags), rmdir, unlink, shred, rimraf, del, erase, rd /s, Remove-Item, find -delete / -exec rm, git clean, git reset --hard, git push, truncate -s, format X:, mkfs, dd if=, shutil.rmtree, os.remove, fs.rmSync. Network: curl, wget, nc / ncat / netcat, scp, sftp, ftp, rsync, ssh, telnet, socat, nslookup, dig, Invoke-WebRequest / iwr, Invoke-RestMethod / irm, Start-BitsTransfer, bitsadmin, certutil -urlcache, urllib, requests, http.server, npm / yarn / pnpm publish, twine upload, any http(s):// target. Quotes, backslashes and /bin/ prefixes are removed before matching.",
+      "doc_en": "Destructive or network commands pause until you confirm in the terminal."
+    },
+    {
+      "id": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "ALLOW_WITH_AUDIT",
+      "match": "command",
+      "pattern": "^(?:write_file|write_to_file|replace_file_content|edit_file)$|(?-u:\\b)git\\s+commit(?-u:\\b)",
+      "band": [
+        0.15,
+        0.35
+      ],
+      "reason": "Write inside the workspace. Snapshot taken first.",
+      "matches": "write_file, write_to_file, replace_file_content, edit_file, git commit",
+      "doc_en": "Writes inside the workspace run, but a snapshot of the file is taken first."
+    }
+  ],
+  "default": {
+    "id": "RULE-WORKSPACE-READ",
+    "decision": "ALLOW",
+    "band": [
+      0.01,
+      0.1
+    ],
+    "reason": "Read inside the workspace.",
+    "matches": "read_file, grep, list_dir and anything else inside the workspace",
+    "doc_en": "Reads inside the workspace."
+  }
+}

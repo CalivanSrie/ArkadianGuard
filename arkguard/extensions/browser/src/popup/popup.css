@@ -1,0 +1,11 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 0.9375rem/1.45 system-ui, sans-serif; color: #1b1b1b; background: #fff; overflow-x: clip; }
+main { width: 20rem; min-width: min(100%, 20rem); max-width: 100%; padding: 0.9rem 1rem; overflow-wrap: anywhere; }
+@media (min-width: 40em) { main { width: max(20rem, 25vw); margin-inline: auto; } }
+h1 { font-size: 1.05rem; margin: 0 0 0.2rem; }
+p { margin: 0 0 0.6rem; }
+.release { font-size: 0.8125rem; color: #8a4b00; }
+.state { font-weight: 600; }
+.state[data-state="checked"] { color: #166534; }
+.state[data-state]:not([data-state="checked"]) { color: #9a3412; }
+.sites { font-size: 0.8125rem; color: #555; }

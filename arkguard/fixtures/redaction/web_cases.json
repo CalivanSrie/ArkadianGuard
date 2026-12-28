@@ -1,0 +1,182 @@
+[
+  [
+    "password=hunter2",
+    "password=[REDACTED_SECRET]"
+  ],
+  [
+    "p@ssw0rd: Hunter22",
+    "p@ssw0rd: [REDACTED_SECRET]"
+  ],
+  [
+    "pa55 = abc123",
+    "pa55 = [REDACTED_SECRET]"
+  ],
+  [
+    "passwrd Xk9!mq2z",
+    "passwrd [REDACTED_SECRET]"
+  ],
+  [
+    "P4$$W0RD -> Tr0ub4dor&3",
+    "P4$$W0RD -> [REDACTED_SECRET]"
+  ],
+  [
+    "pass-word: Monkey84@",
+    "pass-word: [REDACTED_SECRET]"
+  ],
+  [
+    "PWD -> Bangkok1137@",
+    "PWD -> [REDACTED_SECRET]"
+  ],
+  [
+    "your OTP is 221518",
+    "your OTP is [REDACTED_SECRET]"
+  ],
+  [
+    "pin: 1660",
+    "pin: [REDACTED_SECRET]"
+  ],
+  [
+    "db login is admin / Monkey1730#",
+    "db login is [USERNAME] / [REDACTED_SECRET]"
+  ],
+  [
+    "pas\u0e23 Qw3rty!9",
+    "pas\u0e23 [REDACTED_SECRET]"
+  ],
+  [
+    "\u0e1e\u0e32\u0e2a\u0e40\u0e27\u0e34\u0e14: abc12345",
+    "\u0e1e\u0e32\u0e2a\u0e40\u0e27\u0e34\u0e14: [REDACTED_SECRET]"
+  ],
+  [
+    "\u0e23\u0e2b\u0e31\u0e2a\u0e1c\u0e32\u0e19 \u0e04\u0e37\u0e2d Zz88aa!",
+    "\u0e23\u0e2b\u0e31\u0e2a\u0e1c\u0e32\u0e19 \u0e04\u0e37\u0e2d [REDACTED_SECRET]"
+  ],
+  [
+    "\u0e1e\u0e32\u0e2aabc123",
+    "\u0e1e\u0e32\u0e2a[REDACTED_SECRET]"
+  ],
+  [
+    "\u0e23\u0e2b\u0e31\u0e2a\u0e1c\u0e48\u0e32\u0e19\u0e04\u0e37\u0e2dXy9!pp",
+    "\u0e23\u0e2b\u0e31\u0e2a\u0e1c\u0e48\u0e32\u0e19\u0e04\u0e37\u0e2d[REDACTED_SECRET]"
+  ],
+  [
+    "\u0e23\u0e2b\u0e31\u0e2a OTP \u0e04\u0e37\u0e2d 482910",
+    "\u0e23\u0e2b\u0e31\u0e2a OTP \u0e04\u0e37\u0e2d [REDACTED_SECRET]"
+  ],
+  [
+    "\u0e22\u0e1f\u0e2b\u0e2b\u0e44\u0e19\u0e1e\u0e01: secret99",
+    "\u0e22\u0e1f\u0e2b\u0e2b\u0e44\u0e19\u0e1e\u0e01: [REDACTED_SECRET]"
+  ],
+  [
+    "isylzjko: Hello123",
+    "isylzjko: [REDACTED_SECRET]"
+  ],
+  [
+    "{\"user\": \"nok63\", \"password\": \"Monkey206#\"}",
+    "{\"user\": \"nok63\", \"password\": \"[REDACTED_SECRET]\"}"
+  ],
+  [
+    "DATABASE_URL=postgres://alex:Summer2024!@10.1.2.3:5432/app",
+    "DATABASE_URL=postgres://[REDACTED_CREDENTIALS]@[IP_ADDRESS]:5432/app"
+  ],
+  [
+    "we need to pass the test",
+    "we need to pass the test"
+  ],
+  [
+    "pass the salt please",
+    "pass the salt please"
+  ],
+  [
+    "past: yesterday",
+    "past: yesterday"
+  ],
+  [
+    "paste = ctrl+v",
+    "paste = ctrl+v"
+  ],
+  [
+    "passed: 12 tests",
+    "passed: 12 tests"
+  ],
+  [
+    "188 tests passed, 3 skipped",
+    "188 tests passed, 3 skipped"
+  ],
+  [
+    "pass the --verbose flag for more detail",
+    "pass the --verbose flag for more detail"
+  ],
+  [
+    "password reset email queued",
+    "password reset email queued"
+  ],
+  [
+    "login is required",
+    "login is required"
+  ],
+  [
+    "\u0e02\u0e2d\u0e1e\u0e32\u0e2a\u0e2b\u0e19\u0e48\u0e2d\u0e22",
+    "\u0e02\u0e2d\u0e1e\u0e32\u0e2a\u0e2b\u0e19\u0e48\u0e2d\u0e22"
+  ],
+  [
+    "JWT_SECRET=abcdefghijklmnop0123456789",
+    "JWT_SECRET=[REDACTED_SECRET]"
+  ],
+  [
+    "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "AWS_SECRET_ACCESS_KEY=[REDACTED_SECRET]"
+  ],
+  [
+    "SMTP_PASS=Tiger2020!",
+    "SMTP_PASS=[REDACTED_SECRET]"
+  ],
+  [
+    "secret_key = \"abcdefghijklmnop0123\"",
+    "secret_key = [REDACTED_SECRET]"
+  ],
+  [
+    "export DB_PASSWORD='Monkey84@'",
+    "export DB_PASSWORD=[REDACTED_SECRET]"
+  ],
+  [
+    "stripe.webhook-secret: whsec_abc123def456",
+    "stripe.webhook-secret: [REDACTED_SECRET]"
+  ],
+  [
+    "TOKEN_COUNT=1500",
+    "TOKEN_COUNT=1500"
+  ],
+  [
+    "SECRET_URL=https://vault.example/x",
+    "SECRET_URL=https://vault.example/x"
+  ],
+  [
+    "PASSWORD_MIN_LENGTH=12",
+    "PASSWORD_MIN_LENGTH=12"
+  ],
+  [
+    "pass the --verbose flag for more detail",
+    "pass the --verbose flag for more detail"
+  ],
+  [
+    "passwordless=true",
+    "passwordless=true"
+  ],
+  [
+    "stderr: SMTP_PASS=Tiger2020!",
+    "stderr: SMTP_PASS=[REDACTED_SECRET]"
+  ],
+  [
+    "[deploy] JWT_SECRET=abcdefghijklmnop0123",
+    "[deploy] JWT_SECRET=[REDACTED_SECRET]"
+  ],
+  [
+    "bypass=1",
+    "bypass=1"
+  ],
+  [
+    "level: info msg=password_reset_queued",
+    "level: info msg=password_reset_queued"
+  ]
+]

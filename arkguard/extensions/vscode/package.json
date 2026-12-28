@@ -1,0 +1,48 @@
+{
+  "name": "arkguard",
+  "displayName": "ArkadianGuard",
+  "description": "Checks AI-assisted work on this computer: secrets and hidden characters in open editors, a verdict on what the AI changed since a snapshot, and snapshots with rollback. Pre-release / Non-official.",
+  "version": "0.9.0-alpha.1",
+  "preview": true,
+  "private": true,
+  "publisher": "arkadianguard",
+  "license": "Apache-2.0",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Linters", "Other"],
+  "keywords": ["security", "secrets", "ai", "snapshot"],
+  "main": "./src/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace ArkadianGuard only scans open editor text in memory and copies redacted text. It does not run the arkguard program, because that program reads the workspace's own rule files.",
+      "restrictedConfigurations": ["arkguard.cliPath"]
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "In a virtual workspace only open editor text is scanned in memory; the commands need a folder on this computer."
+    }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "arkguard.checkSinceSnapshot", "title": "Check AI changes since a snapshot", "category": "ArkadianGuard" },
+      { "command": "arkguard.createSnapshot", "title": "Create a snapshot", "category": "ArkadianGuard" },
+      { "command": "arkguard.rollback", "title": "Roll back to a snapshot", "category": "ArkadianGuard" },
+      { "command": "arkguard.copyRedacted", "title": "Copy redacted text", "category": "ArkadianGuard" }
+    ],
+    "configuration": {
+      "title": "ArkadianGuard",
+      "properties": {
+        "arkguard.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path of the `arkguard` program. Empty = the program in the extension's own `native` folder. Only your user or machine settings count: a workspace cannot change it."
+        }
+      }
+    }
+  }
+}

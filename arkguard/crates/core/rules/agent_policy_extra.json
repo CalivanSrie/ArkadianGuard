@@ -1,0 +1,162 @@
+{
+  "note": "Rules the program adds to the website rule set (agent_policy.json). The website lists some as planned (interpreters need your OK — docs.php, Known gaps); the rest close Windows and shell tricks the website demo cannot see (independent review of job #13 phase B). Each one is placed before the named website rule, and none may decide a website test case.",
+  "rules": [
+    {
+      "id": "RULE-SELF-DATA-BLOCK",
+      "insert_before": "RULE-PATH-TRAVERSAL-BLOCK",
+      "decision": "DENY",
+      "match": "path",
+      "pattern": "(?:^|/)arkadianguard/(?:config|vault|state|logs|cache|temp)(?:/|$)|(?:^|/)agent-policy\\.locked\\.txt$",
+      "reason": "ArkadianGuard's own settings and records. The agent may not read or change them.",
+      "matches": "…\\ArkadianGuard\\config, vault, state, logs, cache, temp (the program's data folders) and agent-policy.locked.txt.",
+      "doc_en": "The agent cannot change ArkadianGuard's own rules or records."
+    },
+    {
+      "id": "RULE-AI-LOGIN-BLOCK",
+      "insert_before": "RULE-PATH-TRAVERSAL-BLOCK",
+      "decision": "DENY",
+      "match": "path",
+      "pattern": "(?:^|/)\\.gemini/(?:oauth_creds|google_accounts|mcp-oauth-tokens(?:-v2)?|gemini-credentials)\\.json$|(?:^|/)\\.claude/\\.credentials\\.json$",
+      "reason": "Login file of an AI tool (Gemini CLI, Claude Code). The agent may not read or change it.",
+      "matches": "oauth_creds.json, google_accounts.json, mcp-oauth-tokens.json, mcp-oauth-tokens-v2.json and gemini-credentials.json inside a .gemini folder, and .credentials.json inside a .claude folder, in any folder of the workspace (the same files in your profile folder are outside the workspace and blocked anyway).",
+      "doc_en": "The agent cannot read or change an AI tool's login files."
+    },
+    {
+      "id": "RULE-AMBIGUOUS-PATH-BLOCK",
+      "insert_before": "RULE-PATH-TRAVERSAL-BLOCK",
+      "decision": "DENY",
+      "match": "ambiguous_path",
+      "reason": "The path cannot be checked safely. Write the plain full path.",
+      "matches": "Paths whose real target is decided later or elsewhere: environment variables (%NAME%, $NAME, ${NAME}, $env:NAME), and on Windows: device names (CON, NUL, AUX, PRN, COM1, LPT1 …), 8.3 short names (PROGRA~1), named data streams (file.txt:hidden).",
+      "doc_en": "Paths that could point somewhere other than they look are blocked."
+    },
+    {
+      "id": "RULE-SELF-POLICY-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command",
+      "pattern": "(?:^|[\\s;&|/(`]|/[ck])arkguard(?:\\.exe)?\\.*\\s(?:[^\\n;&|]*\\s)?(?:rules|license|approve|vault|init|redaction|workspace(?:\\s+-\\S*(?:\\s+[^\\s-]\\S*)*)*\\s+(?:link|unlink)|log(?:\\s+-\\S*(?:\\s+[^\\s-]\\S*)*)*\\s+export|(?:rollback|apply)\\s(?:[^\\n;&|]*\\s)?--confirm|--confirm(?:[\\s=][^\\n;&|]*)?\\s(?:rollback|apply)|accept|snapshot\\s(?:[^\\n;&|]*\\s)?(?:export|recover)|(?:export|recover)\\s(?:[^\\n;&|]*\\s)?snapshot|context\\s(?:[^\\n;&|]*\\s)?--overwrite|--overwrite\\s(?:[^\\n;&|]*\\s)?context)(?:[\\s;&|)`]|$)",
+      "reason": "Changes ArkadianGuard's own rules, terms acceptance, workspace setup or link to an old history, redaction settings or remembered approvals, restores (or deletes) files from ArkadianVault, or changes the workspace or the snapshots (rollback, apply, accept, snapshot export / recover, context --overwrite). Only you should do that, so it waits for you to confirm.",
+      "matches": "arkguard … policy rules (import / export / clear / check), arkguard license, arkguard init, arkguard redaction, arkguard approve, arkguard workspace link / unlink, arkguard vault (restore), arkguard log export, arkguard rollback / apply with --confirm, arkguard accept, arkguard snapshot export / recover and arkguard context with --overwrite.",
+      "doc_en": "The agent cannot loosen its own policy without you."
+    },
+    {
+      "id": "RULE-SELF-POLICY-QUOTED-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command_raw",
+      "pattern": "(?i)(?:^|[^a-z0-9_.\\-]|/[ck])[\"'^`\\\\]*a[\"'^`\\\\]*r[\"'^`\\\\]*k[\"'^`\\\\]*g[\"'^`\\\\]*u[\"'^`\\\\]*a[\"'^`\\\\]*r[\"'^`\\\\]*d(?:[\"'^`\\\\]*\\.[\"'^`\\\\]*e[\"'^`\\\\]*x[\"'^`\\\\]*e)?[\"'^`\\\\.]*\\s(?:(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\n;&|\"'])*\\s)?[\"'^`\\\\]*(?:r[\"'^`\\\\]*u[\"'^`\\\\]*l[\"'^`\\\\]*e[\"'^`\\\\]*s|l[\"'^`\\\\]*i[\"'^`\\\\]*c[\"'^`\\\\]*e[\"'^`\\\\]*n[\"'^`\\\\]*s[\"'^`\\\\]*e|a[\"'^`\\\\]*p[\"'^`\\\\]*p[\"'^`\\\\]*r[\"'^`\\\\]*o[\"'^`\\\\]*v[\"'^`\\\\]*e|v[\"'^`\\\\]*a[\"'^`\\\\]*u[\"'^`\\\\]*l[\"'^`\\\\]*t|i[\"'^`\\\\]*n[\"'^`\\\\]*i[\"'^`\\\\]*t|r[\"'^`\\\\]*e[\"'^`\\\\]*d[\"'^`\\\\]*a[\"'^`\\\\]*c[\"'^`\\\\]*t[\"'^`\\\\]*i[\"'^`\\\\]*o[\"'^`\\\\]*n|w[\"'^`\\\\]*o[\"'^`\\\\]*r[\"'^`\\\\]*k[\"'^`\\\\]*s[\"'^`\\\\]*p[\"'^`\\\\]*a[\"'^`\\\\]*c[\"'^`\\\\]*e\\s(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\n;&|\"'])*[\"'^`\\\\]*(?:u[\"'^`\\\\]*n[\"'^`\\\\]*)?l[\"'^`\\\\]*i[\"'^`\\\\]*n[\"'^`\\\\]*k|l[\"'^`\\\\]*o[\"'^`\\\\]*g\\s(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\n;&|\"'])*[\"'^`\\\\]*e[\"'^`\\\\]*x[\"'^`\\\\]*p[\"'^`\\\\]*o[\"'^`\\\\]*r[\"'^`\\\\]*t)[\"'^`\\\\]*(?:[\\s;&|)`]|$)",
+      "reason": "Changes ArkadianGuard's own rules, terms acceptance, workspace setup or link to an old history, redaction settings or remembered approvals, or restores (or deletes) files from ArkadianVault. Only you should do that, so it waits for you to confirm.",
+      "matches": "The same commands, when an option's value before them is quoted and holds ; & or | (the command rule above reads the command with its quotes removed, so it cannot tell such a value from the end of a command) — also with quotes, ^, ` or \\ around or inside the words (\"unlink\", un^link, \"un\"link).",
+      "doc_en": "The agent cannot loosen its own policy without you."
+    },
+    {
+      "id": "RULE-SELF-POLICY-EXPRESSION-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command_raw",
+      "pattern": "(?i)(?:^|[^a-z0-9_.\\-]|/[ck])[\"'^`\\\\]*a[\"'^`\\\\]*r[\"'^`\\\\]*k[\"'^`\\\\]*g[\"'^`\\\\]*u[\"'^`\\\\]*a[\"'^`\\\\]*r[\"'^`\\\\]*d(?:[\"'^`\\\\]*\\.[\"'^`\\\\]*e[\"'^`\\\\]*x[\"'^`\\\\]*e)?[\"'^`\\\\.]*(?:[()$@+{}*?\\[\\]]|[^a-z0-9_.\\-\\n()$@+{}*?\\[\\]][^\\n]*[()$@+{}*?\\[\\]])",
+      "reason": "Runs ArkadianGuard with part of the command built by the shell (brackets, $, @, +, braces or wildcards), so it cannot be checked word by word. Only you should change ArkadianGuard itself, so it waits for you to confirm.",
+      "matches": "Any arkguard command line that holds ( ) $ @ + { } * ? [ or ] after the program name — PowerShell expressions such as arkguard policy ('rules') import x or ('ru'+'les'), bash $\"…\" strings, and wildcards the shell turns into a file name (rule? · rul[e]s) — also when arkguard follows = or ! (git --exec=arkguard …).",
+      "doc_en": "The agent cannot hide an ArkadianGuard command behind a shell expression."
+    },
+    {
+      "id": "RULE-SHELL-EXPANSION-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command_raw",
+      "pattern": "\\$\\(|\\$\\{|\\$'|\\$\"|`|%=?[A-Za-z_][A-Za-z0-9_()]*(?::[^%\\n]*)?%|![A-Za-z_][A-Za-z0-9_]*(?::[^!\\n]*)?!|\\$[A-Za-z_][A-Za-z0-9_]*:|(?:^|[^A-Za-z0-9_.@-])@[A-Za-z_][A-Za-z0-9_]*:|(?:^|[\\s;&|(])call\\s",
+      "reason": "Part of the command is only known when the shell runs it (a substitution or a variable). Waiting for you to confirm.",
+      "matches": "$(…), ${…}, $'…', backticks, %NAME% (and %=NAME%), !NAME!, $env:NAME, $c:file and other $name: forms, the splat @env:NAME / @c:file at the start of a word or right after a quote or bracket (PowerShell reads a file or a drive through them) and cmd's call — anywhere in the command as written.",
+      "doc_en": "Commands built at run time pause until you confirm."
+    },
+    {
+      "id": "RULE-HIDDEN-COMMAND-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command",
+      "pattern": "(?i)(?:(?:^|[^a-z0-9_.\\-])(?:powershell|pwsh)(?:\\.exe)?\\s(?:[^\\n]*[\\s:,(])?[-/–—―]{1,2}e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?(?:[\\s:,)]|$)|(?:^|[^a-z0-9_.\\-])(?:powershell|pwsh)(?:\\.exe)?\\s(?:[^\\n]*\\s)?[$@][a-z_{]|(?:^|[^a-z0-9_.\\-])xargs(?:\\.exe)?\\s[^\\n]*arkguard)",
+      "reason": "The command it runs cannot be read here: it is encoded, or its words come from a file, a variable or another program. Waiting for you to confirm.",
+      "matches": "powershell / pwsh with -EncodedCommand (or -e, -ec, -enc … — read with quotes, ^ and \\ removed, any dash, one or two of them), powershell / pwsh given a variable or a splat ($x, @x), and xargs that runs arkguard with words it reads elsewhere.",
+      "doc_en": "A command hidden in an encoding or a file pauses until you confirm."
+    },
+    {
+      "id": "RULE-INTERPRETER-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command",
+      "pattern": "(?:^|[\\s;&|/(`])(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell|cmd|python[0-9.]*|pythonw|py|pyw|node|deno|bun|bunx|npx|pnpx|ruby|perl|php|lua|osascript|wscript|cscript|mshta|rundll32|regsvr32|iex|invoke-expression|invoke-command|start-process|saps)(?:\\.exe)?(?:[\\s;&|)`]|$)",
+      "reason": "Runs a script or interpreter. ArkadianGuard cannot see what the script does inside, so it waits for you to confirm.",
+      "matches": "bash, sh, zsh, dash, ksh, fish, pwsh, powershell, cmd, python / python3 / pythonw / py / pyw, node, deno, bun, bunx, npx, pnpx, ruby, perl, php, lua, osascript, wscript, cscript, mshta, rundll32, regsvr32, and PowerShell's iex / Invoke-Expression / Invoke-Command / Start-Process / saps (with or without .exe or a folder in front). npm / yarn scripts are not on this list (the website keeps npm test and npm run allowed).",
+      "doc_en": "Interpreters and script runners pause until you confirm."
+    },
+    {
+      "id": "RULE-WINDOWS-SYSTEM-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command",
+      "pattern": "(?:^|[\\s;&|/(`])(?:sudo|gsudo|runas|ri|takeown|icacls|cacls|attrib|cipher|vssadmin|wbadmin|bcdedit|diskpart|reg|regedit|schtasks|sc|net|netsh|setx|wmic|mklink|fsutil|ln|set-executionpolicy|set-mppreference|add-mppreference|set-itemproperty|new-itemproperty)(?:\\.exe)?(?:[\\s;&|)`]|$)|-itemtype\\s+(?:hardlink|symboliclink|junction)",
+      "reason": "Changes Windows settings, permissions, links or other users' rights. Waiting for you to confirm.",
+      "matches": "sudo, gsudo, runas, ri (Remove-Item), takeown, icacls, cacls, attrib, cipher, vssadmin, wbadmin, bcdedit, diskpart, reg, regedit, schtasks, sc, net, netsh, setx, wmic, mklink, fsutil, ln, New-Item -ItemType HardLink / SymbolicLink / Junction, Set-ExecutionPolicy, Set-MpPreference / Add-MpPreference (Defender), Set-ItemProperty / New-ItemProperty (registry).",
+      "doc_en": "Commands that change the system, permissions, links or protection pause until you confirm (STANDARD CMD-2)."
+    },
+    {
+      "id": "RULE-NETWORK-EXTRA-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command",
+      "pattern": "(?-u:\\b)(?:net\\.webclient|webclient|downloadstring|downloadfile|downloaddata|uploadstring|uploadfile|uploaddata|system\\.net\\.|net\\.sockets|tcpclient|httpclient|enter-pssession|new-pssession)(?-u:\\b)|(?-u:\\b)git(?:\\s+-{1,2}[^\\s]+(?:\\s+[^\\s-][^\\s]*)?)+\\s+(?:push|clean|reset\\s+--hard)(?-u:\\b)",
+      "reason": "Network or destructive command the website list does not name. Waiting for you to confirm.",
+      "matches": ".NET / PowerShell network clients (Net.WebClient, DownloadString / DownloadFile, System.Net.*, TcpClient, HttpClient, remote sessions) and git push / clean / reset --hard with options before them (git -C . push).",
+      "doc_en": "More network and destructive commands pause until you confirm."
+    },
+    {
+      "id": "RULE-GIT-INTERNALS-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "path",
+      "pattern": "(?i:(?:^|/)\\.git(?:/|$))",
+      "reason": "Git's own folder (hooks, config). What is written there runs on the next git command. Waiting for you to confirm.",
+      "matches": "Anything inside .git (for example .git/hooks/pre-commit, which git commit runs) and a .git file.",
+      "doc_en": "Changes inside .git pause until you confirm, because git runs hooks from there."
+    },
+    {
+      "id": "RULE-AGENT-CONFIG-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "path",
+      "pattern": "(?i:(?:^|/)\\.(?:claude(?:-plugin)?|agents?|gemini)(?:/|$)|(?:^|/)(?:\\.mcp\\.json|mcp_config\\.json|claude\\.md|claude\\.local\\.md|gemini\\.md|agents\\.md)$)",
+      "reason": "The agent's own settings, MCP servers or instruction files. A change there can loosen what the agent may do, or start programs without a tool call. Waiting for you to confirm.",
+      "matches": "Anything inside .claude, .claude-plugin, .agents, .agent or .gemini (for example .claude/settings.json, .agents/workflows/x.md), and .mcp.json, mcp_config.json, CLAUDE.md, CLAUDE.local.md, GEMINI.md and AGENTS.md in any folder (MCP servers start and instruction files load with no tool call, also for another AI tool such as Antigravity).",
+      "doc_en": "Changes to the agent's own settings pause until you confirm."
+    },
+    {
+      "id": "RULE-IGNORE-FILE-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "path",
+      "pattern": "(?i:(?:^|/)\\.(?:git|rg)?ignore$)",
+      "reason": "A list of files that search tools and git skip. A change there can bring secret files into a search or a commit (a line !.env). Waiting for you to confirm.",
+      "matches": "A .gitignore, .ignore or .rgignore file in any folder (rg and git read them; a ! line brings hidden and ignored files back).",
+      "doc_en": "Changes to .gitignore, .ignore and .rgignore pause until you confirm."
+    },
+    {
+      "id": "RULE-COMMAND-PATH-APPROVAL",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command_path",
+      "reason": "The command names a file the agent may not use directly. Waiting for you to confirm.",
+      "matches": "Any argument of a command that is a secret file, ArkadianGuard's own data, an ambiguous path or a path outside the workspace (for example type .env, Get-Content ..\\other\\x).",
+      "doc_en": "Commands that read or change protected files pause until you confirm."
+    },
+    {
+      "id": "RULE-COMMAND-NOT-ALLOWLISTED",
+      "insert_before": "RULE-WORKSPACE-WRITE-AUDIT",
+      "decision": "REQUIRE_APPROVAL",
+      "match": "command_unlisted",
+      "reason": "This command is not on the list of commands an agent may run without asking. Waiting for you to confirm.",
+      "matches": "Any shell command that is not a tool name (read_file …) and not fully on the allowed list in agent_commands.json: common read, build and test commands (git status/log/diff/add/commit, cargo build/test, npm test/run, ls, cat, grep …) with a plain program name and no substitution, wildcard, redirect or expression. Your own ALLOW cmd: rules can add more.",
+      "doc_en": "Only known, harmless commands run without asking (owner's choice: allowlist)."
+    }
+  ]
+}

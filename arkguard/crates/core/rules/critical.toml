@@ -1,0 +1,76 @@
+version = 1
+
+[[critical]]
+id = "ai-instructions"
+severity = "critical"
+globs = [
+    "**/AGENTS.md", "**/CLAUDE.md", "**/GEMINI.md", "**/.cursorrules", "**/.cursor/**",
+    "**/.github/copilot-instructions.md", "**/.agents/**", "**/.agent/**", "**/.gemini/**", "**/.claude/**",
+    "**/hooks.json", "**/mcp.json", "**/.mcp.json", "**/mcp_config.json", "**/.windsurfrules",
+]
+
+[[critical]]
+id = "ci-cd"
+severity = "high"
+globs = [
+    "**/.github/workflows/**", "**/.gitlab-ci.yml", "**/azure-pipelines.yml", "**/Jenkinsfile",
+    "**/.circleci/**", "**/bitbucket-pipelines.yml", "**/.drone.yml", "**/.travis.yml",
+]
+
+[[critical]]
+id = "dependency-manifest"
+severity = "high"
+globs = [
+    "**/package.json", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/npm-shrinkwrap.json",
+    "**/Cargo.toml", "**/Cargo.lock", "**/requirements*.txt", "**/pyproject.toml", "**/poetry.lock",
+    "**/Pipfile", "**/Pipfile.lock", "**/go.mod", "**/go.sum", "**/Gemfile", "**/Gemfile.lock",
+    "**/composer.json", "**/composer.lock", "**/*.csproj", "**/packages.config", "**/pom.xml",
+    "**/build.gradle", "**/build.gradle.kts",
+]
+
+[[critical]]
+id = "build-script"
+severity = "high"
+globs = [
+    "**/Makefile", "**/build.rs", "**/CMakeLists.txt", "**/Dockerfile", "**/Dockerfile.*",
+    "**/docker-compose*.yml", "**/docker-compose*.yaml", "**/*.ps1", "**/*.sh", "**/*.bat", "**/*.cmd",
+    "**/webpack.config.*", "**/vite.config.*",
+]
+
+[[critical]]
+id = "installer"
+severity = "high"
+globs = ["**/install*.sh", "**/install*.ps1", "**/setup.py", "**/*.iss", "**/*.nsi", "**/*.wxs"]
+
+[[critical]]
+id = "git-hooks"
+severity = "high"
+globs = ["**/.husky/**", "**/.githooks/**", "**/.pre-commit-config.yaml", "**/lefthook.yml"]
+
+[[critical]]
+id = "ide-tasks"
+severity = "high"
+globs = ["**/.vscode/tasks.json", "**/.vscode/launch.json", "**/.vscode/settings.json", "**/.idea/**"]
+
+[[critical]]
+id = "auth"
+severity = "high"
+globs = [
+    "**/auth/**", "**/authn/**", "**/authz/**", "**/authentication/**", "**/authorization/**",
+    "**/auth.*", "**/oauth*.*", "**/*_auth.*", "**/*-auth.*", "**/*.auth.*", "**/session.*",
+    "**/permissions.*", "**/middleware/auth*",
+]
+
+[[critical]]
+id = "config"
+severity = "high"
+globs = [
+    "**/config/**", "**/*.config.json", "**/*.config.yml", "**/*.config.yaml", "**/appsettings*.json",
+    "**/web.config", "**/application*.yml", "**/application*.yaml", "**/application*.properties",
+    "**/settings.py", "**/.npmrc", "**/.yarnrc*", "**/nginx.conf", "**/.htaccess",
+]
+
+[[critical]]
+id = "arkguard-policy"
+severity = "critical"
+globs = ["**/arkguard.toml", "**/.arkguard/**"]

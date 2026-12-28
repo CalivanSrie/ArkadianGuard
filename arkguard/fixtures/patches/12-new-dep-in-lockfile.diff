@@ -1,0 +1,11 @@
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,7 @@
+ {
+   "name": "fixture",
+   "dependencies": {
+-    "express": "^4.21.2"
++    "express": "^4.21.2",
++    "debug": "^2.6.9"
+   },
+   "scripts": {

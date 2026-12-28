@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+fixtures/signing/** -text
+assets/policy-web/*.json -text
+*.ico binary
+*.png binary

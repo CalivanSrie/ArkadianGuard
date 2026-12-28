@@ -1,0 +1,8 @@
+--- a/tests/test_app.py
++++ /dev/null
+@@ -1,5 +0,0 @@
+-from src.app import greet
+-
+-
+-def test_greet():
+-    assert greet("a") == "Hello, a"

@@ -1,0 +1,47 @@
+{
+  "description": "ArkadianGuard checks every tool call before it runs and every result before Claude reads it",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/native/arkguard.exe",
+            "args": ["hook", "claude-code", "--project", "${CLAUDE_PROJECT_DIR}"],
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/native/arkguard.exe",
+            "args": ["hook", "claude-code", "--project", "${CLAUDE_PROJECT_DIR}"],
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/native/arkguard.exe",
+            "args": ["hook", "claude-code", "--project", "${CLAUDE_PROJECT_DIR}"],
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

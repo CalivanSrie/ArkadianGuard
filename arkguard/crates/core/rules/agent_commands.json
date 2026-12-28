@@ -1,0 +1,51 @@
+{
+  "note": "Commands an agent may run without asking (owner chose an allowlist 2026-10-25 · STANDARD CMD-3, AGP-12). A command line passes only when every command in it matches one pattern below, the program is a plain name (no folder), and it has no substitution, wildcard, redirect (other than to null) or expression characters. Everything else is REQUIRE_APPROVAL. The patterns are matched without case against the command with single spaces, `.exe` removed. The user can allow more with their own rules (ALLOW cmd:...).",
+  "tools": [
+    "read_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "edit_file",
+    "grep",
+    "list_dir"
+  ],
+  "deny_args": [
+    "--output",
+    "--exec",
+    "--upload-pack",
+    "--receive-pack",
+    "--ext-diff",
+    "--textconv",
+    "--pre",
+    "--config-path",
+    "--hostname-bin",
+    "--config",
+    "--open",
+    "--files0-from"
+  ],
+  "deny_options_note": "Options that make a search read every file, hidden, ignored and packed ones too, or make git take them in (git add -f, then git diff --cached shows them · git grep --no-index) (.env, keys · rg -z starts decompressors) — the command then waits. long = prefixes of --options, short = letters inside -abc, slash = letters of /x switches (before ':'). Long options also match when shortened (grep --recur). rg without them skips hidden and .gitignore'd files.",
+  "deny_options": [
+    { "programs": ["grep", "egrep", "fgrep"], "long": ["--recursive", "--dereference-recursive", "--directories"], "short": "rRd", "slash": "" },
+    { "programs": ["rg"], "long": ["--hidden", "--no-ignore", "--unrestricted", "--follow", "--search-zip", "--glob", "--iglob", "--ignore-file"], "short": "u.Lzg", "slash": "" },
+    { "programs": ["tail"], "long": ["--follow"], "short": "fF", "slash": "" },
+    { "programs": ["gc", "get-content"], "long": [], "short": "W", "slash": "" },
+    { "programs": ["findstr"], "long": [], "short": "sSfFdD", "slash": "sfd" },
+    { "programs": ["git"], "long": ["--force", "--no-index", "--untracked", "--no-exclude-standard"], "short": "f", "slash": "" }
+  ],
+  "no_pipe_input_note": "In PowerShell these read the files named by what is piped into them (echo .env | gc, ls -r | cat), so after | they wait.",
+  "no_pipe_input": ["cat", "type", "gc", "get-content", "select-string", "sls"],
+  "allow": [
+    { "id": "git-read", "pattern": "git (?:(?:status|log|diff|show|blame|describe|rev-parse|ls-files|shortlog|whatchanged)(?: .*)?|reflog(?: (?:show|exists)(?: .*)?| -.*)?)" },
+    { "id": "git-list", "pattern": "git (?:branch(?: (?:-a|-r|-v|-vv|--list|--show-current|--all|--remotes))*|tag(?: (?:-l|--list)(?: .*)?)?|stash list|remote(?: -v)?)" },
+    { "id": "git-record", "pattern": "git (?:add|commit)(?: .*)?" },
+    { "id": "cargo", "pattern": "cargo (?:build|check|test|clippy|fmt|doc|tree|metadata|bench)(?: .*)?" },
+    { "id": "node-scripts", "pattern": "(?:npm|yarn|pnpm) (?:test|t|run [A-Za-z0-9:._-]+|ls|list|outdated)(?: .*)?" },
+    { "id": "docker-read", "pattern": "docker (?:ps|images|version|info)(?: .*)?" },
+    { "id": "versions", "pattern": "(?:git|cargo|rustc|npm|yarn|pnpm|docker|go|dotnet|java|javac) (?:--version|-v|version)" },
+    { "id": "echo", "pattern": "(?:echo|write-output|write-host)(?: .*)?" },
+    { "id": "list", "pattern": "(?:ls|dir|tree|pwd|gci|get-childitem|get-location)(?: .*)?" },
+    { "id": "read", "pattern": "(?:cat|type|more|head|tail|gc|get-content|wc)(?: .*)?" },
+    { "id": "search", "pattern": "(?:grep|rg|findstr|select-string|sls)(?: .*)?" },
+    { "id": "about", "pattern": "(?:where|which|whoami|hostname|get-date)(?: .*)?|date" }
+  ]
+}

@@ -1,0 +1,5 @@
+/target/
+/plugin/claude-code/native/
+/extensions/vscode/native/
+/extensions/browser/dist/
+node_modules/

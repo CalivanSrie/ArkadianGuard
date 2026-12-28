@@ -1,0 +1,40 @@
+[package]
+name = "arkguard-core"
+description = "ArkadianGuard engine (no GUI, no network)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["disk"]
+disk = ["dep:arkguard-winsec", "dep:base64", "dep:ed25519-dalek", "dep:getrandom", "dep:ignore"]
+
+[dependencies]
+arkguard-winsec = { path = "../winsec", optional = true }
+base64 = { version = "0.22.1", optional = true }
+ed25519-dalek = { version = "3.0.0", optional = true }
+getrandom = { version = "0.3", optional = true }
+globset = "0.4.20"
+hmac = "0.13.0"
+miniz_oxide = "0.9.1"
+ignore = { version = "0.4.33", optional = true }
+regex = "1.13.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
+similar = "3.2.0"
+toml = "1.1.6"
+
+[[test]]
+name = "fixtures"
+required-features = ["disk"]
+
+[dev-dependencies]
+tempfile = "3.27.0"

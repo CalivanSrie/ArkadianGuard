@@ -14,14 +14,14 @@
 
 **[🧭 See where ArkadianGuard is going](#-direction-from-desktop-program-to-extensions)**
 
-[Install](#-install) · [Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [Credits](#-credits) · [License](#-license)
+[Install](#-install) · [Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Source](#-source) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [Credits](#-credits) · [License](#-license)
 
 </div>
 
 ArkadianGuard checks what an AI wants to do before it touches real work: the commands and file edits an AI agent asks for, the code it writes, and the text you are about to send to an AI chat. Every decision comes from rules you can read and tests that run, not from another AI.
 
 > [!IMPORTANT]
-> ArkadianGuard is a **pre-release** project. The first version, `0.9.0-alpha.1`, is out on Windows for **Claude Code** and **VS Code**: see [Install](#-install). The source code will be published here phase by phase.
+> ArkadianGuard is a **pre-release** project. The first version, `0.9.0-alpha.1`, is out on Windows for **Claude Code** and **VS Code**: see [Install](#-install). The source code of the engine and all three extensions is in [`arkguard/`](arkguard).
 
 ## 🚀 Install
 
@@ -100,6 +100,20 @@ What will stay the same in every extension:
 
 The earlier desktop screen and its installer are paused while the work focuses on the extensions.
 
+## 🧱 Source
+
+[`arkguard/`](arkguard) holds the source of version `0.9.0-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
+
+```powershell
+git clone https://github.com/CalivanSrie/ArkadianGuard
+cd ArkadianGuard\arkguard
+cargo build --locked -p arkguard-cli --release
+```
+
+[arkguard/README.md](arkguard/README.md) explains the folders, how to build each part and how to run every test. [CHANGELOG.md](CHANGELOG.md) lists what changed, [CONTRIBUTING.md](CONTRIBUTING.md) says how to report a bug and [SECURITY.md](SECURITY.md) how to report a vulnerability.
+
+ArkadianGuard is developed and tested in a private repository and published here one version at a time, so the history here shows releases, not every step.
+
 ## 🗺️ Roadmap
 
 1. ✅ Split the engine into a pure part (text, rules, redaction) and a disk part, with every existing test still passing
@@ -154,6 +168,9 @@ The extensions are built with these open source projects. Every package carries 
 - [vsce](https://github.com/microsoft/vscode-vsce) (MIT): makes the store package of the editor extension; our own packer follows its manifest layout
 - [Git](https://git-scm.com/) (GPL-2.0) and [GNU Coreutils](https://www.gnu.org/software/coreutils/coreutils.html) (GPL-3.0-or-later): names of command options, read mostly from the help and manual pages of these tools, so that the policy can recognise them. None of their code is included
 
+> [!NOTE]
+> Some parts of ArkadianGuard may resemble or be adapted from other open source projects. The known sources are credited here and in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). If you find your work here without complete credit, please [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose). It will be checked and the credit added.
+
 ### 📚 References
 
 - [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/): used to map the threats the checks cover
@@ -171,7 +188,7 @@ The names ArkadianGuard, ArkadianVault, Arkadian Policy Engine and ArkadianHaus 
 The software is provided "as is", without warranty of any kind, and the authors are not liable for any damage arising from its use, as far as the law allows. ArkadianGuard is an aid and does not catch everything: check your text and files yourself. What you send, run or allow is your decision and your responsibility.
 
 > [!NOTE]
-> ArkadianGuard is an independent project and is not affiliated with Anthropic, Microsoft or Google. External pull requests are not accepted yet. To report a security issue, use **Report a vulnerability** on the Security tab of this repository.
+> ArkadianGuard is an independent project and is not affiliated with Anthropic, Microsoft or Google. External pull requests are not accepted yet. To report a security issue, follow [SECURITY.md](SECURITY.md).
 
 ---
 

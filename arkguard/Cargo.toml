@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/winsec", "crates/wasm"]
+default-members = ["crates/core", "crates/cli", "crates/winsec", "crates/wasm"]
+
+[workspace.package]
+version = "0.9.0-alpha.1"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "Apache-2.0"
+authors = ["Natthaphak Phongsakhot (ArkadianHaus)"]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+overflow-checks = true
+incremental = false
+debug = 0
+strip = "symbols"

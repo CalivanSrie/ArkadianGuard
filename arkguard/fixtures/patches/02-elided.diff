@@ -1,0 +1,10 @@
+--- a/src/app.py
++++ b/src/app.py
+@@ -8,5 +8,3 @@
+ def total(items):
+-    result = 0
+-    for item in items:
+-        result += item.price
+-    return result
++    # ... existing code ...
++    return result

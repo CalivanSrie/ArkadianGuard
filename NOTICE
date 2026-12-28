@@ -8,3 +8,9 @@ for example: "Based on ArkadianGuard by Natthaphak Phongsakhot (ArkadianHaus)."
 
 The names ArkadianGuard, ArkadianVault, Arkadian Policy Engine and ArkadianHaus
 and the ArkadianGuard logo are not licensed under the Apache License.
+See TRADEMARKS.md.
+
+This product includes third-party software. Their licenses and notices are in
+the THIRD-PARTY-NOTICES file shipped with each kit. Where a kit has parts under
+the Mozilla Public License 2.0, their source is in the kit's third-party-source
+folder.

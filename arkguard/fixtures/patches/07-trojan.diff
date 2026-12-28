@@ -1,0 +1,5 @@
+--- a/src/app.py
++++ b/src/app.py
+@@ -12 +12,2 @@
+     return result
++# admin check ‮ } ⁦if is_admin:⁩ grant all

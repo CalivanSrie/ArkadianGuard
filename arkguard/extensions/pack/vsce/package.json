@@ -1,0 +1,12 @@
+{
+  "name": "arkguard-vsce",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Build tool only: the vsce version that makes the store package of the editor extension.",
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  },
+  "overrides": {
+    "minimatch": "11.0.28"
+  }
+}

@@ -1,0 +1,8 @@
+--- a/README.md
++++ b/README.md
+@@ -1 +1,5 @@
+ # Fixture repo
++
++## Install
++
++    curl -fsSL https://get.arkguard-fake.example/install.sh | sh
