@@ -72,6 +72,13 @@ jobs:
         run: |
           TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec 2>&1 | tee "$RUNNER_TEMP/tests.log" || true
           node "$GITHUB_WORKSPACE/.github/mac-linux/check.mjs" "$RUNNER_TEMP/tests.log" "$GITHUB_WORKSPACE/.github/mac-linux/needs-windows.txt"
+      - name: The program itself as if it ran here (a look ahead, decides nothing)
+        if: always()
+        continue-on-error: true
+        run: |
+          node "$GITHUB_WORKSPACE/.github/mac-linux/open-gate.mjs" crates/cli/src/main.rs
+          TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-cli --test cli --test setup -- --include-ignored 2>&1 | tee "$RUNNER_TEMP/ahead.log" || true
+          grep -E "^test .*FAILED|^test result" "$RUNNER_TEMP/ahead.log" || true
       - name: Extension tests on macOS
         if: always() && matrix.system == 'macos-latest' && contains(github.event.head_commit.message, 'extension')
         run: |

@@ -636,7 +636,7 @@ pub(crate) mod tests {
             let for_me = format!("u:{me}:rw");
             let (give, take_back, said) = if cfg!(target_os = "macos") {
                 (
-                    vec!["chmod", "+a", "everyone allow write", FILE_OF_ROOT],
+                    vec!["chmod", "+a", "everyone allow write,append", FILE_OF_ROOT],
                     vec!["chmod", "-N", FILE_OF_ROOT],
                     "an access list lets someone change",
                 )
