@@ -1,0 +1,18 @@
+{
+  "name": "arkadianguard",
+  "description": "ArkadianGuard plugin for Claude Code. Pre-release / Non-official.",
+  "owner": {
+    "name": "ArkadianHaus"
+  },
+  "plugins": [
+    {
+      "name": "arkguard",
+      "description": "Checks every Claude Code tool call on this computer: ask or deny, never allow. Windows only for now. Pre-release / Non-official.",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/CalivanSrie/ArkadianGuard/releases/download/v0.9.0-alpha.1/arkadianguard-claude-code-0.9.0-alpha.1-win32-x64.zip",
+        "sha256": "dc40adea4191aa3fda1cb2e23869447c469208af2eccdccdf3869b60fa8a029b"
+      }
+    }
+  ]
+}
