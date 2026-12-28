@@ -31,6 +31,23 @@ fn native_of(ws: &Workspace, canonical: &str) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn real_glob(glob: &str) -> Option<String> {
+    let literal = if glob.contains(['*', '?']) {
+        crate::agent_rules::glob_base(glob)
+    } else {
+        glob
+    };
+    let named = Path::new(literal);
+    let real = named.ancestors().find_map(|known| {
+        let real = std::fs::canonicalize(known).ok()?;
+        let real = real.join(named.strip_prefix(known).ok()?);
+        let folder = real.to_str()?.trim_end_matches('/');
+        let rest = &glob[literal.trim_end_matches('/').len()..];
+        Some(format!("{folder}{rest}"))
+    })?;
+    (real != glob).then_some(real)
+}
+
 fn plain(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(unc) = text.strip_prefix("\\\\?\\UNC\\") {
@@ -123,11 +140,14 @@ impl Seen {
     }
 }
 
-fn cannot_exist(e: &io::Error) -> bool {
+pub(crate) fn cannot_exist(e: &io::Error) -> bool {
     let by_system = if cfg!(windows) {
         e.raw_os_error().is_some_and(|c| NO_SUCH_NAME.contains(&c))
     } else {
-        false
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+        )
     };
     by_system || e.kind() == io::ErrorKind::NotFound
 }
@@ -274,7 +294,10 @@ pub fn evaluate_on_disk(
             return raise(v, &why);
         }
     };
-    let files: Vec<String> = argument_files(action).into_iter().map(|(w, _)| w).collect();
+    let files: Vec<String> = argument_files(action, ws.paths)
+        .into_iter()
+        .map(|(w, _)| w)
+        .collect();
     for word in &files {
         if let Some(why) = word_on_disk(rules, ws, layers, word, &folders, &mut seen) {
             return raise(v, &why);
@@ -630,7 +653,7 @@ fn git_dir_named_by(dot_git: &Path, top: &Path) -> Option<PathBuf> {
     if dot_git.is_dir() {
         return Some(dot_git.to_path_buf());
     }
-    let text = std::fs::read_to_string(dot_git).ok()?;
+    let text = crate::paths::read_ordinary_text(dot_git).ok()?;
     let target = text
         .trim_start_matches('\u{feff}')
         .lines()
@@ -9171,7 +9194,7 @@ struct SettingsReader<'a> {
 fn read_at_most(file: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(file)?
+    arkguard_winsec::open_ordinary(file)?
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
@@ -9269,7 +9292,32 @@ impl SettingsReader<'_> {
 }
 
 fn outside_setting_files() -> Vec<PathBuf> {
-    outside_setting_files_from(|var| std::env::var_os(var))
+    system_setting_files(PathStyle::of_this_system())
+        .iter()
+        .map(PathBuf::from)
+        .chain(outside_setting_files_from(|var| std::env::var_os(var)))
+        .collect()
+}
+
+fn system_setting_files(paths: PathStyle) -> &'static [&'static str] {
+    match paths {
+        PathStyle::Windows | PathStyle::WebDemo => &[],
+        PathStyle::Linux => &[
+            "/etc/gitconfig",
+            "/usr/etc/gitconfig",
+            "/usr/local/etc/gitconfig",
+            "/home/linuxbrew/.linuxbrew/etc/gitconfig",
+        ],
+        PathStyle::MacOs => &[
+            "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
+            "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
+            "/etc/gitconfig",
+            "/opt/homebrew/etc/gitconfig",
+            "/opt/local/etc/gitconfig",
+            "/usr/local/etc/gitconfig",
+            "/usr/local/git/etc/gitconfig",
+        ],
+    }
 }
 
 fn outside_setting_files_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
@@ -9332,7 +9380,7 @@ fn git_code_in(root: &Path, outside: &[PathBuf], disk: DiskLookups, cdpath: bool
             code.git_dirs.push(dir);
         }
     }
-    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+    let common = match crate::paths::read_ordinary_text(&git_dir.join("commondir")) {
         Ok(text) if !text.trim().is_empty() => git_dir.join(text.trim()),
         _ => git_dir.clone(),
     };
@@ -9549,7 +9597,7 @@ fn git_code_issue_in(
     let named = std::iter::once(target.to_owned())
         .chain(words.iter().map(|(_, w)| w.clone()))
         .chain(
-            std::iter::once_with(|| argument_files(action))
+            std::iter::once_with(|| argument_files(action, ws.paths))
                 .flat_map(|files| files.into_iter().map(|(w, _)| w)),
         );
     let place_of = |word: &str, disk: &mut DiskLookups| {
@@ -9792,7 +9840,7 @@ fn repository_above(root: &Path) -> Option<PathBuf> {
 fn is_repository(folder: &Path) -> bool {
     let git = folder.join(".git");
     if git.is_file() {
-        return std::fs::read_to_string(&git)
+        return crate::paths::read_ordinary_text(&git)
             .is_ok_and(|t| t.trim_start_matches('\u{feff}').starts_with("gitdir:"));
     }
     git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir()
@@ -9855,7 +9903,7 @@ fn link_below(root: &Path, folder: &Path, ignored: &Ignored, skip: bool, seen: &
 }
 
 fn has_negation(path: &Path) -> bool {
-    std::fs::read(path).map_or(true, |bytes| bytes.contains(&b'!'))
+    crate::paths::read_ordinary(path).map_or(true, |bytes| bytes.contains(&b'!'))
 }
 
 struct Ignored {
@@ -9874,7 +9922,7 @@ impl Ignored {
             Ok(meta) if special_entry(&meta).is_none() && meta.is_file() => {}
             _ => return none,
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Ok(text) = crate::paths::read_ordinary_text(&file) else {
             return none;
         };
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -10069,7 +10117,7 @@ fn place_on_disk(
         return Some(format!("{what} {why}"));
     }
     let c = canonicalize(place, ws);
-    if false && ws.paths.is_unix() {
+    if ws.paths.is_unix() {
         if let Some(why) = c.ambiguous
             && let Some(issue) = unclear_on_disk(ws, place, seen)
         {
@@ -11549,6 +11597,55 @@ mod tests {
                 assert!(v.decision >= Decision::RequireApproval, "{command}: {v:?}");
                 std::fs::remove_file(p.root.join(name)).unwrap();
             }
+        }
+
+        #[test]
+        fn plat_5_a_rule_written_through_a_link_covers_the_real_folder() {
+            let p = project();
+            let base = p.root.parent().unwrap();
+            symlink("app", base.join("shortcut")).unwrap();
+            let text = format!(
+                "DENY {0}/src/**\nASK {0}/new/deep/**\nDENY {0}/one.txt\nALLOW {0}/secrets/**\n",
+                base.join("shortcut").display()
+            );
+            let mut mine = crate::agent_rules::parse_for_this_system(
+                &text,
+                crate::agent_policy::RuleSource::User,
+            )
+            .unwrap();
+            let decide = |mine: &UserRules, action: &str, target: &str| {
+                evaluate_on_disk(rules(), &p.ws, &[mine], action, target).decision
+            };
+            assert_eq!(decide(&mine, "read_file", "src/a.rs"), Decision::Allow);
+            mine.find_real_places(&p.ws.home, real_glob);
+            for (action, target, want) in [
+                ("read_file", "src/a.rs", Decision::Deny),
+                ("write_file", "one.txt", Decision::Deny),
+                ("write_file", "new/deep/x", Decision::RequireApproval),
+                ("read_file", "other.txt", Decision::Allow),
+            ] {
+                assert_eq!(decide(&mine, action, target), want, "{action} {target}");
+            }
+            assert!(decide(&mine, "read_file", ".env") >= Decision::RequireApproval);
+            assert_eq!(real_glob(&format!("{}/x", base.display())), None);
+        }
+
+        #[test]
+        fn plat_5_git_settings_that_never_end_are_not_waited_for() {
+            let p = project();
+            symlink("/dev/zero", p.root.join(".git")).unwrap();
+            let started = std::time::Instant::now();
+            let v = p.decide("git status", ".");
+            assert!(started.elapsed().as_secs() < 20, "{v:?}");
+        }
+
+        #[test]
+        fn plat_5_the_settings_of_git_for_the_whole_system_are_read() {
+            let files = outside_setting_files();
+            assert!(
+                files.contains(&PathBuf::from("/etc/gitconfig")),
+                "{files:?}"
+            );
         }
 
         #[test]

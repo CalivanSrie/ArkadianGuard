@@ -608,7 +608,7 @@ pub fn read_layer(path: &Path) -> LayerSource {
         ));
     }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path)
+    let read = arkguard_winsec::open_ordinary(path)
         .and_then(|f| f.take(MAX_POLICY_BYTES + 1).read_to_end(&mut bytes));
     if let Err(e) = read {
         return LayerSource::Unreadable(format!("cannot read the file: {e}"));

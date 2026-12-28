@@ -365,6 +365,20 @@ impl WorkspaceRoot {
 }
 
 #[cfg(feature = "disk")]
+pub(crate) fn read_ordinary(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    arkguard_winsec::open_ordinary(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(feature = "disk")]
+pub(crate) fn read_ordinary_text(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(read_ordinary(path)?)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(feature = "disk")]
 pub(crate) fn opened_inside(root: &WorkspaceRoot, file: &std::fs::File) -> Result<(), String> {
     opened_inside_on(cfg!(windows), root, file)
 }

@@ -61,6 +61,7 @@ jobs:
       - name: Tests written for this system
         run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-winsec --lib plat_
       - name: How this system compares names
+        if: always()
         continue-on-error: true
         run: TMPDIR="$RUNNER_TEMP" cargo test --locked -p arkguard-core --test measure_names
       - name: Program and engine tests

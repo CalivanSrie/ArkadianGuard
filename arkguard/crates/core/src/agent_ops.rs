@@ -26,18 +26,22 @@ pub(crate) fn builtin() -> Result<&'static RuleSet, OpError> {
     })
 }
 
-pub fn workspace(root: &WorkspaceRoot) -> Result<Workspace, OpError> {
+fn home_folder() -> Result<PathBuf, OpError> {
     let home = arkguard_winsec::profile_folder().map_err(|e| {
         OpError::new(
             ErrorKind::Storage,
             format!("cannot find your user folder ({e}) — the program cannot tell where ~ points, so it does not guess"),
         )
     })?;
-    let home = if cfg!(unix) {
+    Ok(if cfg!(unix) {
         std::fs::canonicalize(&home).unwrap_or(home)
     } else {
         home
-    };
+    })
+}
+
+pub fn workspace(root: &WorkspaceRoot) -> Result<Workspace, OpError> {
+    let home = home_folder()?;
     Workspace::of_this_system(&root.path().to_string_lossy(), &home.to_string_lossy())
         .map_err(|e| OpError::new(ErrorKind::Input, e))
 }
@@ -99,7 +103,7 @@ struct Stored {
 }
 
 fn read_text(path: &Path) -> Result<Option<String>, String> {
-    let file = match std::fs::File::open(path) {
+    let file = match arkguard_winsec::open_ordinary(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -126,12 +130,19 @@ fn load(env: &Env, wid: &str) -> Stored {
             problems: Vec::new(),
         },
         Ok(Some(text)) => match agent_rules::parse_for_this_system(&text, RuleSource::User) {
-            Ok(rules) => Stored {
-                path,
-                text: Some(text),
-                rules: Some(rules),
-                problems: Vec::new(),
-            },
+            Ok(mut rules) => {
+                if cfg!(unix)
+                    && let Ok(home) = home_folder()
+                {
+                    rules.find_real_places(&home.to_string_lossy(), crate::agent_fs::real_glob);
+                }
+                Stored {
+                    path,
+                    text: Some(text),
+                    rules: Some(rules),
+                    problems: Vec::new(),
+                }
+            }
             Err(problems) => Stored {
                 path,
                 text: Some(text),

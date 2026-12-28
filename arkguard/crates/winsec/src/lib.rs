@@ -6,6 +6,7 @@ mod dllsearch;
 mod eventlog;
 mod fsmove;
 pub mod job;
+mod open;
 mod pipe;
 
 pub use accent::{argb_to_rgb, system_accent};
@@ -18,6 +19,7 @@ pub use clipboard::{MAX_CLIPBOARD_TEXT_BYTES, PRIVATE_CLIPBOARD_FORMATS, copy_te
 pub use dllsearch::limit_dll_search_to_system32;
 pub use eventlog::{event_read, event_write};
 pub use fsmove::{alternate_streams, delete_open_file, final_path, rename_no_replace};
+pub use open::{open_ordinary, open_without_following};
 pub use pipe::{
     PipeServer, bytes_waiting as pipe_bytes_waiting, connect as pipe_connect, pipe_name, user_sid,
 };

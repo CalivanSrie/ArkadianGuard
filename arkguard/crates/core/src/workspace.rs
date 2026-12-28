@@ -361,15 +361,14 @@ pub fn read_file_bounded(
     let io = |err: std::io::Error| ReadError::Io {
         detail: err.to_string(),
     };
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
+    let full = path.to_fs_path(root);
+    if cfg!(unix)
+        && let Ok(meta) = std::fs::symlink_metadata(&full)
+        && let Some(entry) = special_entry(&meta)
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        return Err(ReadError::Special { entry });
     }
-    let file = options.open(path.to_fs_path(root)).map_err(io)?;
+    let file = arkguard_winsec::open_without_following(&full).map_err(io)?;
     let meta = file.metadata().map_err(io)?;
     if let Some(entry) = special_entry(&meta) {
         return Err(ReadError::Special { entry });

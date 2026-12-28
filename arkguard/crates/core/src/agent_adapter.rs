@@ -97,7 +97,7 @@ fn project_overrides(root: &Path) -> Vec<String> {
                     .unwrap_or(&path)
                     .display()
                     .to_string();
-                match std::fs::read(&path) {
+                match crate::paths::read_ordinary(&path) {
                     Ok(bytes) => {
                         let text = String::from_utf8_lossy(&bytes);
                         if let Some(what) = definition_problem(&text) {
@@ -119,7 +119,7 @@ fn project_settings(root: &Path) -> Vec<String> {
     let dir = root.join(".claude");
     for name in ["settings.json", "settings.local.json"] {
         let path = dir.join(name);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::paths::read_ordinary_text(&path) else {
             if path.exists() {
                 found.push(format!(
                     ".claude\\{name} cannot be read, so it cannot be checked"
@@ -2252,7 +2252,7 @@ fn secret_file_count(env: &Env, root: &WorkspaceRoot, reader: Reader) -> Option<
     }
     let mut count = 0;
     for (file, _, _) in &files {
-        let bytes = std::fs::read(file).ok()?;
+        let bytes = crate::paths::read_ordinary(file).ok()?;
         if !crate::snapshot::secrets_in(rules, &bytes).is_empty() {
             count += 1;
         }
@@ -2336,6 +2336,8 @@ pub(crate) const NO_CONTENT_PROGRAMS: &[&str] = &[
     "rvpa",
 ];
 
+const ERROR_DIRECTORY: i32 = 267;
+
 fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(String, String)> {
     let rules = SecretRules::builtin().ok()?;
     let ws = agent_ops::workspace(root).ok()?;
@@ -2345,7 +2347,7 @@ fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(Str
         .filter(|w| !w.starts_with('-'))
         .collect();
     words.extend(
-        crate::agent_policy::argument_files(command)
+        crate::agent_policy::argument_files(command, ws.paths)
             .into_iter()
             .map(|(w, _)| w),
     );
@@ -2358,23 +2360,37 @@ fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(Str
         })
         .map(|(_, w)| w)
         .collect();
+    let prints = |word: &str| content_readers.iter().any(|w| w.ends_with(word));
+    let mut paths = Vec::new();
     for word in words.iter().take(MAX_COMMAND_FILES) {
         let c = canonicalize(word, &ws);
-        if c.is_url || c.ambiguous.is_some() {
-            continue;
+        let clear = !c.is_url && c.ambiguous.is_none();
+        let names = std::iter::once(&c.path)
+            .chain(c.as_written.as_ref())
+            .filter(|_| clear)
+            .filter_map(|path| ws.relative(path))
+            .map(crate::paths::SafePath::parse);
+        let mut unclear = !clear;
+        for name in names {
+            match name {
+                Ok(path) => paths.push((word, path)),
+                Err(_) => unclear = true,
+            }
         }
-        let Some(path) = ws
-            .relative(&c.path)
-            .and_then(|rel| crate::paths::SafePath::parse(rel).ok())
-        else {
-            continue;
-        };
+        if cfg!(unix) && unclear && prints(word) && root.path().join(word).is_file() {
+            return Some((
+                word.clone(),
+                "whose name cannot be checked, so it was not looked at for secret values"
+                    .to_owned(),
+            ));
+        }
+    }
+    for (word, path) in paths {
         match std::fs::symlink_metadata(path.to_fs_path(root)) {
             Ok(meta) if meta.is_dir() => continue,
             Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error()
-                        .is_some_and(|c| [123, 206, 267].contains(&c)) =>
+                if crate::agent_fs::cannot_exist(&e)
+                    || cfg!(windows) && e.raw_os_error() == Some(ERROR_DIRECTORY) =>
             {
                 continue;
             }
@@ -2387,7 +2403,7 @@ fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(Str
         ) {
             Ok(bytes) => bytes,
             Err(crate::workspace::ReadError::NotAFile) => continue,
-            Err(_) if !content_readers.iter().any(|w| w.ends_with(word.as_str())) => continue,
+            Err(_) if !prints(word) => continue,
             Err(e) => {
                 let detail = match e {
                     crate::workspace::ReadError::TooLarge { size, max } => {
@@ -2589,7 +2605,7 @@ fn cwd_is_root(cwd: &Option<String>, root: &WorkspaceRoot) -> Result<bool, OpErr
     }
     let ws: Workspace = agent_ops::workspace(root)?;
     let c = canonicalize(cwd, &ws);
-    Ok(!c.is_url && c.ambiguous.is_none() && c.path.eq_ignore_ascii_case(&ws.root))
+    Ok(!c.is_url && c.ambiguous.is_none() && ws.is_root(&c.path))
 }
 
 #[cfg(test)]
@@ -5167,6 +5183,48 @@ mod tests {
         ] {
             assert_eq!(command_names_secret_file(root, fine), None, "{fine}");
         }
+    }
+
+    fn made_up_secret() -> String {
+        format!(
+            "password = \"{}\"\n",
+            ["Tr0ub4dor", "ARKGUARD", "FAKE", "9z"].join("-")
+        )
+    }
+
+    #[test]
+    fn cc_11_a_file_with_percent_signs_in_its_name_is_read_for_secrets_as_it_is_written() {
+        let s = env_setup();
+        let root = &s.root;
+        let ws = root.path();
+        std::fs::write(ws.join("keys%41.txt"), made_up_secret()).unwrap();
+        std::fs::write(ws.join("plain%41.txt"), "nothing here\n").unwrap();
+        let (file, why) = command_names_secret_file(root, "cat keys%41.txt").unwrap();
+        assert_eq!(file, "keys%41.txt");
+        assert!(why.contains("which has a secret value"), "{why}");
+        assert_eq!(command_names_secret_file(root, "cat plain%41.txt"), None);
+        std::fs::write(ws.join("bothB.txt"), made_up_secret()).unwrap();
+        let (file, _) = command_names_secret_file(root, "cat both%42.txt").unwrap();
+        assert_eq!(file, "bothB.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_5_a_file_whose_name_cannot_be_checked_for_secrets_asks_off_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = WorkspaceRoot::open(dir.path()).unwrap();
+        for name in ["notes:1", "name.", "a\\b", "NUL"] {
+            std::fs::write(root.path().join(name), made_up_secret()).unwrap();
+            let command = format!("cat '{name}'");
+            let (file, why) = command_names_secret_file(&root, &command).expect(name);
+            assert_eq!(file, name);
+            assert!(why.contains("whose name cannot be checked"), "{why}");
+            assert_eq!(
+                command_names_secret_file(&root, &format!("ls '{name}'")),
+                None
+            );
+        }
+        assert_eq!(command_names_secret_file(&root, "cat 'gone:1'"), None);
     }
 
     #[test]

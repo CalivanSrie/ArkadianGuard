@@ -383,6 +383,10 @@ impl PathStyle {
         matches!(self, PathStyle::Linux | PathStyle::MacOs)
     }
 
+    pub(crate) fn tells_case_apart(self) -> bool {
+        self == PathStyle::Linux
+    }
+
     pub fn is_checked_on_disk(self) -> bool {
         self != PathStyle::WebDemo
     }
@@ -495,6 +499,14 @@ impl Workspace {
     pub fn relative<'a>(&self, canonical: &'a str) -> Option<&'a str> {
         let cut = self.root.len() + 1;
         (self.contains(canonical) && canonical.len() > cut).then(|| &canonical[cut..])
+    }
+
+    pub(crate) fn is_root(&self, canonical: &str) -> bool {
+        if self.paths.is_windows() {
+            canonical.eq_ignore_ascii_case(&self.root)
+        } else {
+            canonical == self.root
+        }
     }
 
     pub(crate) fn contains(&self, canonical: &str) -> bool {
@@ -2714,7 +2726,7 @@ pub(crate) fn fold_shell_quotes(text: &str) -> String {
         .replace(['\u{201C}', '\u{201D}', '\u{201E}'], "\"")
 }
 
-pub(crate) fn argument_files(action: &str) -> Vec<(String, bool)> {
+pub(crate) fn argument_files(action: &str, paths: PathStyle) -> Vec<(String, bool)> {
     let path_like = |word: &str, short_names: bool| {
         let b = word.as_bytes();
         word.contains(['/', '\\'])
@@ -2734,7 +2746,10 @@ pub(crate) fn argument_files(action: &str) -> Vec<(String, bool)> {
                     None => continue,
                 },
             }
-        } else if SWITCH_PROGRAMS.contains(&program.as_str()) && is_switch(&word) {
+        } else if !paths.is_unix()
+            && SWITCH_PROGRAMS.contains(&program.as_str())
+            && is_switch(&word)
+        {
             match word.split_once(':') {
                 Some((_, value)) if !value.is_empty() => value.to_owned(),
                 _ => continue,
@@ -3043,6 +3058,17 @@ pub(crate) fn other_readings(word: &str) -> Vec<(&'static str, String)> {
     readings
 }
 
+fn zsh_program_place(action: &str) -> Option<String> {
+    whole_words(action)
+        .into_iter()
+        .map(|(_, word)| word)
+        .find(|word| {
+            word.strip_prefix('=')
+                .and_then(|name| name.chars().next())
+                .is_some_and(|c| !c.is_ascii_punctuation() || matches!(c, '_' | '.' | '/' | '$'))
+        })
+}
+
 fn command_path_issue(rules: &RuleSet, ws: &Workspace, action: &str) -> Option<String> {
     let secret_rules: Vec<&Rule> = rules
         .rules
@@ -3058,7 +3084,14 @@ fn command_path_issue(rules: &RuleSet, ws: &Workspace, action: &str) -> Option<S
             word.chars().take(80).collect::<String>()
         ));
     }
-    for (word, path_like) in argument_files(action) {
+    if ws.paths.is_unix()
+        && let Some(word) = zsh_program_place(action)
+    {
+        return Some(format!(
+            "{word} is the place of a program in zsh, which is outside the workspace"
+        ));
+    }
+    for (word, path_like) in argument_files(action, ws.paths) {
         if let Some(drive) = powershell_drive(&word) {
             return Some(format!(
                 "{word} is the PowerShell drive {drive}:, not a folder"
@@ -3841,6 +3874,46 @@ mod tests {
     }
 
     #[test]
+    fn plat_4_off_windows_a_slash_starts_a_path_and_not_an_option() {
+        for ws in unix() {
+            for cmd in ["more /ab", "tree /a", "more /d:x"] {
+                let v = decide(&ws, cmd, ".");
+                assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{cmd}: {v:?}");
+            }
+        }
+        for cmd in ["dir /ad", "tree /a"] {
+            let v = decide(&win(), cmd, ".");
+            assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_a_word_that_zsh_turns_into_the_place_of_a_program_asks() {
+        for ws in unix() {
+            for cmd in ["cat =deploy", "cat src/a.rs =ls", "head =7z"] {
+                let v = decide(&ws, cmd, ".");
+                assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{cmd}: {v:?}");
+                assert!(v.reason.contains("in zsh"), "{cmd}: {v:?}");
+            }
+            for cmd in ["echo a = b", "echo ===", "cargo test --jobs=2", "echo a==b"] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_a_folder_that_differs_in_case_is_the_workspace_on_windows_only() {
+        assert!(win().is_root(&win().root.to_ascii_uppercase()));
+        for ws in unix() {
+            assert!(ws.is_root("/work/app"));
+            for other in ["/work/App", "/work/app/src", "/work"] {
+                assert!(!ws.is_root(other), "{other}");
+            }
+        }
+    }
+
+    #[test]
     fn plat_4_off_windows_patterns_and_sentences_in_a_command_are_left_to_the_disk() {
         for ws in unix() {
             for cmd in [
@@ -4539,7 +4612,7 @@ mod tests {
 
     #[test]
     fn agp_12_argument_files_split_revisions_and_glued_options() {
-        let files = |a: &str| argument_files(a);
+        let files = |a: &str| argument_files(a, PathStyle::Windows);
         assert_eq!(
             files("git show HEAD:.env"),
             [

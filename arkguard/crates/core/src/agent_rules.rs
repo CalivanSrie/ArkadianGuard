@@ -55,6 +55,7 @@ pub struct UserRule {
     pub decision: Decision,
     pub target: RuleTarget,
     pub glob: String,
+    real_glob: Option<String>,
     re: Regex,
     re_exact: Regex,
 }
@@ -63,6 +64,17 @@ pub struct UserRule {
 pub struct UserRules {
     pub layer: RuleSource,
     pub rules: Vec<UserRule>,
+}
+
+#[cfg(feature = "disk")]
+impl UserRules {
+    pub(crate) fn find_real_places(&mut self, home: &str, real: impl Fn(&str) -> Option<String>) {
+        for rule in &mut self.rules {
+            if rule.target == RuleTarget::Path && rule.decision >= Decision::RequireApproval {
+                rule.real_glob = absolute_from(&rule.glob, home).and_then(|abs| real(&abs));
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -203,6 +215,7 @@ pub fn parse(text: &str, layer: RuleSource, windows: bool) -> Result<UserRules, 
                 decision,
                 target,
                 glob,
+                real_glob: None,
                 re,
                 re_exact,
             }),
@@ -455,18 +468,18 @@ fn user_rule_matches(
         }
         RuleTarget::Path if is_url => false,
         RuleTarget::Path => {
-            if rule.glob.starts_with('/') || rule.glob.starts_with('~') {
-                let abs = match rule.glob.strip_prefix('~') {
-                    Some(rest) => format!("{}{rest}", ws.home),
-                    None => rule.glob.clone(),
-                };
-                glob_regex(&abs, RuleTarget::Path).is_ok_and(|re| re.is_match(canonical))
+            let any_case = any_case_for(rule, ws);
+            let absolute = absolute_globs(rule, ws);
+            if !absolute.is_empty() {
+                absolute.iter().any(|abs| {
+                    glob_regex_case(abs, RuleTarget::Path, any_case)
+                        .is_ok_and(|re| re.is_match(canonical))
+                })
             } else {
+                let re = if any_case { &rule.re } else { &rule.re_exact };
                 match ws.relative(canonical) {
-                    Some(rel) => rule.re.is_match(rel),
-                    None => {
-                        rule.decision >= Decision::RequireApproval && rule.re.is_match(canonical)
-                    }
+                    Some(rel) => re.is_match(rel),
+                    None => rule.decision >= Decision::RequireApproval && re.is_match(canonical),
                 }
             }
         }
@@ -529,16 +542,27 @@ fn names_git(glob: &str) -> bool {
         || lower.starts_with("git*")
 }
 
-fn glob_base(glob: &str) -> &str {
+pub(crate) fn glob_base(glob: &str) -> &str {
     let literal = glob.find(['*', '?']).map_or(glob, |at| &glob[..at]);
     literal.rfind('/').map_or("", |at| &glob[..=at])
 }
 
-fn absolute_glob(rule: &UserRule, ws: &Workspace) -> Option<String> {
-    match rule.glob.strip_prefix('~') {
-        Some(rest) => Some(format!("{}{rest}", ws.home)),
-        None => rule.glob.starts_with('/').then(|| rule.glob.clone()),
+fn absolute_from(glob: &str, home: &str) -> Option<String> {
+    match glob.strip_prefix('~') {
+        Some(rest) => Some(format!("{home}{rest}")),
+        None => glob.starts_with('/').then(|| glob.to_owned()),
     }
+}
+
+fn absolute_glob(rule: &UserRule, ws: &Workspace) -> Option<String> {
+    absolute_from(&rule.glob, &ws.home)
+}
+
+fn absolute_globs(rule: &UserRule, ws: &Workspace) -> Vec<String> {
+    absolute_glob(rule, ws)
+        .into_iter()
+        .chain(rule.real_glob.clone())
+        .collect()
 }
 
 fn holds_workspace(ws: &Workspace, canonical: &str) -> bool {
@@ -552,10 +576,11 @@ fn holds_workspace(ws: &Workspace, canonical: &str) -> bool {
 fn tree_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
     if holds_workspace(ws, canonical) {
         let folder = format!("{}/", canonical.trim_end_matches('/')).to_ascii_lowercase();
-        return match absolute_glob(rule, ws) {
-            Some(abs) => glob_base(&abs).to_ascii_lowercase().starts_with(&folder),
-            None => true,
-        };
+        let absolute = absolute_globs(rule, ws);
+        return absolute.is_empty()
+            || absolute
+                .iter()
+                .any(|abs| glob_base(abs).to_ascii_lowercase().starts_with(&folder));
     }
     folder_holds(rule, ws, canonical)
 }
@@ -574,10 +599,19 @@ fn loosening_covers(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
         ws.relative(canonical)
     };
     place.is_some_and(|p| {
-        format!("{}/", p.trim_end_matches('/'))
-            .to_ascii_lowercase()
-            .starts_with(&base.to_ascii_lowercase())
+        let folder = format!("{}/", p.trim_end_matches('/'));
+        if any_case_for(rule, ws) {
+            folder
+                .to_ascii_lowercase()
+                .starts_with(&base.to_ascii_lowercase())
+        } else {
+            folder.starts_with(base)
+        }
     })
+}
+
+fn any_case_for(rule: &UserRule, ws: &Workspace) -> bool {
+    rule.decision >= Decision::RequireApproval || !ws.paths.tells_case_apart()
 }
 
 fn folder_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
@@ -585,22 +619,21 @@ fn folder_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
         return false;
     }
     let folder = format!("{}/", canonical.trim_end_matches('/'));
-    match absolute_glob(rule, ws) {
-        Some(abs) => {
-            let base = glob_base(&abs).to_ascii_lowercase();
+    let absolute = absolute_globs(rule, ws);
+    if !absolute.is_empty() {
+        return absolute.iter().any(|abs| {
+            let base = glob_base(abs).to_ascii_lowercase();
             base.len() > 1 && base.starts_with(&folder.to_ascii_lowercase())
-        }
-        None => {
-            let Some(rel) = ws.relative(canonical) else {
-                return false;
-            };
-            let folder = format!("{}/", rel.trim_end_matches('/'));
-            rule.re.is_match(&folder)
-                || glob_base(&rule.glob)
-                    .to_ascii_lowercase()
-                    .starts_with(&folder.to_ascii_lowercase())
-        }
+        });
     }
+    let Some(rel) = ws.relative(canonical) else {
+        return false;
+    };
+    let folder = format!("{}/", rel.trim_end_matches('/'));
+    rule.re.is_match(&folder)
+        || glob_base(&rule.glob)
+            .to_ascii_lowercase()
+            .starts_with(&folder.to_ascii_lowercase())
 }
 
 fn folder_rule_for<'a>(
@@ -2527,7 +2560,10 @@ fn argument_rule_hit<'a>(
         return None;
     }
     let folders = directory_options(action).unwrap_or_default();
-    let mut words: Vec<String> = argument_files(action).into_iter().map(|(w, _)| w).collect();
+    let mut words: Vec<String> = argument_files(action, ws.paths)
+        .into_iter()
+        .map(|(w, _)| w)
+        .collect();
     for word in plain_arguments(action)
         .into_iter()
         .chain(folders.iter().cloned())
@@ -3658,6 +3694,31 @@ mod tests {
             );
             assert_eq!(read("DENY 100%.txt", "100%.txt"), Decision::Deny);
         }
+    }
+
+    #[test]
+    fn plat_4_a_rule_that_loosens_covers_only_its_own_spelling_on_linux() {
+        let text = "ALLOW Data/**\nALLOW /work/app/Open/**\nALLOW ~/Shared/**\nDENY data/**\nDENY /work/app/open/**\nDENY ~/shared/**\nDENY Private/**\n";
+        let mine = parse(text, RuleSource::User, false).unwrap();
+        let linux = Workspace::linux("/work/app", "/home/dev").unwrap();
+        let decide = |ws: &Workspace, target: &str| {
+            evaluate_layers(rules(), ws, &[&mine], "write_file", target).decision
+        };
+        for (target, want) in [
+            ("Data/x", Decision::Allow),
+            ("data/x", Decision::Deny),
+            ("DATA/x", Decision::Deny),
+            ("Open/x", Decision::Allow),
+            ("open/x", Decision::Deny),
+            ("/home/dev/Shared/x", Decision::Allow),
+            ("/home/dev/shared/x", Decision::Deny),
+            ("Private/x", Decision::Deny),
+            ("private/x", Decision::Deny),
+        ] {
+            assert_eq!(decide(&linux, target), want, "{target}");
+        }
+        let mac = Workspace::macos("/work/app", "/Users/dev").unwrap();
+        assert_eq!(decide(&mac, "data/x"), Decision::Allow);
     }
 
     #[test]
