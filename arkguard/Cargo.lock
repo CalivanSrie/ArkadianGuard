@@ -64,6 +64,7 @@ dependencies = [
 name = "arkguard-winsec"
 version = "0.9.0-alpha.1"
 dependencies = [
+ "libc",
  "windows-sys",
 ]
 

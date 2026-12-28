@@ -1,7 +1,7 @@
 use crate::agent_policy::{
-    AgentVerdict, BuiltIn, Decision, RuleSet, RuleSource, Unwrapped, Workspace, argument_files,
-    canonicalize, directory_options, evaluate_with_ids, names_protected_file, normalize_command,
-    normalize_command_windows, other_readings, segment_forms, unwrapped_forms,
+    AgentVerdict, BuiltIn, Decision, PathStyle, RuleSet, RuleSource, Unwrapped, Workspace,
+    argument_files, canonicalize, directory_options, evaluate_with_ids, names_protected_file,
+    normalize_command, normalize_command_windows, other_readings, segment_forms, unwrapped_forms,
 };
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -142,6 +142,10 @@ fn windows_glob(glob: &str) -> String {
     } else {
         g
     }
+}
+
+pub fn parse_for_this_system(text: &str, layer: RuleSource) -> Result<UserRules, Vec<LineError>> {
+    parse(text, layer, PathStyle::of_this_system().is_windows())
 }
 
 pub fn parse(text: &str, layer: RuleSource, windows: bool) -> Result<UserRules, Vec<LineError>> {
@@ -2787,6 +2791,29 @@ fn layered(
     file_tool: bool,
 ) -> AgentVerdict {
     let canonical = canonicalize(target, ws);
+    let read_as = |path: &str| {
+        layered_for(
+            (ws, layers, forms),
+            (path, canonical.is_url),
+            built_in.clone(),
+            ids,
+            file_tool,
+        )
+    };
+    let decoded = read_as(&canonical.path);
+    match canonical.as_written.as_deref().map(read_as) {
+        Some(written) if written.decision > decoded.decision => written,
+        _ => decoded,
+    }
+}
+
+fn layered_for(
+    (ws, layers, forms): (&Workspace, &[&UserRules], &CommandForms),
+    (path, is_url): (&str, bool),
+    built_in: AgentVerdict,
+    ids: &[String],
+    file_tool: bool,
+) -> AgentVerdict {
     let hit = layers.iter().find_map(|layer| {
         layer
             .rules
@@ -2795,7 +2822,7 @@ fn layered(
                 RuleTarget::Command => !file_tool,
                 RuleTarget::Path => file_tool || r.decision >= Decision::RequireApproval,
             })
-            .find(|r| user_rule_matches(r, ws, forms, &canonical.path, canonical.is_url))
+            .find(|r| user_rule_matches(r, ws, forms, path, is_url))
             .map(|r| (layer.layer, r))
     });
     let Some((layer, rule)) = hit else {
@@ -3567,6 +3594,71 @@ mod tests {
     }
 
     const SAMPLE: &str = "# Try a scenario after editing these\nDENY **/*.sqlite\nASK cmd:npm publish*\nAUDIT src/auth/**\nALLOW tests/**\n";
+
+    #[test]
+    fn agp_8_a_name_with_a_typographic_dash_is_compared_as_it_is_written() {
+        let ws = win();
+        for dash in ['\u{2013}', '\u{2014}', '\u{2015}'] {
+            for (rule, command) in [
+                (
+                    format!("DENY notes{dash}2024.txt"),
+                    format!("cat notes{dash}2024.txt"),
+                ),
+                (
+                    format!("DENY notes{dash}2024.txt"),
+                    format!("Get-Content {dash}Path notes{dash}2024.txt"),
+                ),
+                (
+                    format!("DENY notes{dash}2024.txt"),
+                    format!("cat \"notes{dash}2024.txt\""),
+                ),
+                (
+                    format!("DENY {dash}notes.txt"),
+                    format!("cat {dash}notes.txt"),
+                ),
+                (
+                    format!("DENY my{dash}data/**"),
+                    format!("cat my{dash}data/a.txt"),
+                ),
+            ] {
+                let v = decide(&ws, &rule, &command, ".");
+                assert!(
+                    v.decision >= Decision::RequireApproval,
+                    "{rule} · {command}: {v:?}"
+                );
+                let plain = decide(&ws, "DENY other.txt", &command, ".");
+                assert!(
+                    plain.decision < Decision::RequireApproval,
+                    "{command}: {plain:?}"
+                );
+            }
+            let ascii = decide(
+                &ws,
+                "DENY notes-2024.txt",
+                &format!("cat notes{dash}2024.txt"),
+                ".",
+            );
+            assert!(ascii.decision >= Decision::RequireApproval, "{ascii:?}");
+        }
+    }
+
+    #[test]
+    fn agp_8_a_rule_covers_a_name_with_percent_signs_in_both_readings() {
+        for ws in [demo(), win()] {
+            let read = |rule: &str, target: &str| decide(&ws, rule, "read_file", target).decision;
+            for target in ["data%20old/x.txt", "./data%20old/x.txt"] {
+                assert_eq!(read("DENY data%20old/**", target), Decision::Deny);
+                assert_eq!(read("DENY data old/**", target), Decision::Deny);
+                assert_eq!(read("ASK data%20old/**", target), Decision::RequireApproval);
+                assert_eq!(read("DENY other/**", target), Decision::Allow);
+            }
+            assert_eq!(
+                read("DENY data%20old/**", "data old/x.txt"),
+                Decision::Allow
+            );
+            assert_eq!(read("DENY 100%.txt", "100%.txt"), Decision::Deny);
+        }
+    }
 
     #[test]
     fn agp_8_website_sample_rules_decide_before_the_built_in_ones() {

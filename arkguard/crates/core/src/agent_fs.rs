@@ -48,7 +48,7 @@ enum OnDisk {
     Elsewhere {
         real: String,
         names: u32,
-        ordinary: bool,
+        odd: Option<&'static str>,
     },
     CloudPlaceholder,
     Unknown(String),
@@ -102,6 +102,9 @@ const NO_SUCH_NAME: [i32; 2] = [123, 206];
 
 const NOT_A_FILE: &str = "is not an ordinary file or folder (a pipe, a socket or a device) — reading it can hang or reach another program";
 
+const NOT_TEXT: &str =
+    "leads to a place whose name is not valid text, so the rules cannot be compared with it";
+
 impl Seen {
     fn entry(&mut self, path: &Path) -> Entry {
         if let Some(found) = self.entries.get(path) {
@@ -112,18 +115,21 @@ impl Seen {
                 kind: Kind::of(&meta),
                 special: special_entry(&meta),
             },
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    || cfg!(windows)
-                        && e.raw_os_error().is_some_and(|c| NO_SUCH_NAME.contains(&c)) =>
-            {
-                Entry::Missing
-            }
+            Err(e) if cannot_exist(&e) => Entry::Missing,
             Err(e) => Entry::Failed(e.to_string()),
         };
         self.entries.insert(path.to_owned(), found.clone());
         found
     }
+}
+
+fn cannot_exist(e: &io::Error) -> bool {
+    let by_system = if cfg!(windows) {
+        e.raw_os_error().is_some_and(|c| NO_SUCH_NAME.contains(&c))
+    } else {
+        false
+    };
+    by_system || e.kind() == io::ErrorKind::NotFound
 }
 
 fn names_of(count: Result<u32, arkguard_winsec::WinSecError>) -> Result<u32, String> {
@@ -175,7 +181,7 @@ fn look_up(native: &Path, seen: &mut Seen) -> OnDisk {
     }
     let real = if needs_resolving {
         match std::fs::canonicalize(&existing) {
-            Ok(real) => Some(PathBuf::from(plain(&real))),
+            Ok(real) => Some(real),
             Err(e) => return OnDisk::Unknown(e.to_string()),
         }
     } else {
@@ -183,10 +189,20 @@ fn look_up(native: &Path, seen: &mut Seen) -> OnDisk {
     };
     let kind = match &real {
         _ if missing => None,
-        Some(real) => std::fs::metadata(real).ok().map(|m| Kind::of(&m)),
+        Some(real) => match std::fs::metadata(real) {
+            Ok(meta) => Some(Kind::of(&meta)),
+            Err(e) if cfg!(unix) => return OnDisk::Unknown(e.to_string()),
+            Err(_) => None,
+        },
         None => last,
     };
-    let ordinary = cfg!(windows) || kind != Some(Kind::Other);
+    let odd = if cfg!(windows) {
+        None
+    } else if real.as_ref().is_some_and(|r| r.to_str().is_none()) {
+        Some(NOT_TEXT)
+    } else {
+        (kind == Some(Kind::Other)).then_some(NOT_A_FILE)
+    };
     let names = if kind == Some(Kind::File) {
         match names_of(arkguard_winsec::link_count(&existing)) {
             Ok(n) => n,
@@ -196,20 +212,18 @@ fn look_up(native: &Path, seen: &mut Seen) -> OnDisk {
         1
     };
     match real {
-        None if !ordinary => OnDisk::NotAFile,
+        None if odd.is_some() => OnDisk::NotAFile,
         None if names > 1 => OnDisk::HardLinked(names),
         None => OnDisk::AsWritten,
-        Some(mut real) => {
+        Some(real) => {
+            let mut real = PathBuf::from(plain(&real));
             for part in rest {
                 real.push(part);
-            }
-            if cfg!(unix) && real.to_str().is_none() {
-                return OnDisk::Unknown("its real path is not valid text".to_owned());
             }
             OnDisk::Elsewhere {
                 real: real.to_string_lossy().into_owned(),
                 names,
-                ordinary,
+                odd,
             }
         }
     }
@@ -10055,6 +10069,16 @@ fn place_on_disk(
         return Some(format!("{what} {why}"));
     }
     let c = canonicalize(place, ws);
+    if false && ws.paths.is_unix() {
+        if let Some(why) = c.ambiguous
+            && let Some(issue) = unclear_on_disk(ws, place, seen)
+        {
+            return Some(format!("{what} is an ambiguous path ({why}) and {issue}"));
+        }
+        if let (true, Some(local)) = (c.is_url, &c.local) {
+            return disk_issue(rules, ws, layers, local, what, seen);
+        }
+    }
     let short_name_only = c.ambiguous == Some("8.3 short name");
     if c.is_url || (c.ambiguous.is_some() && !short_name_only) {
         return None;
@@ -10068,6 +10092,15 @@ fn place_on_disk(
         }
     }
     None
+}
+
+fn unclear_on_disk(ws: &Workspace, place: &str, seen: &mut Seen) -> Option<String> {
+    let exact = Path::new(&ws.root).join(place);
+    match seen.entry(&exact) {
+        Entry::Missing => None,
+        Entry::Found { .. } => Some("something with exactly this name is there".to_owned()),
+        Entry::Failed(e) => Some(format!("it could not be looked up ({e})")),
+    }
 }
 
 fn before_stream(text: &str) -> Option<&str> {
@@ -10128,11 +10161,7 @@ fn disk_issue(
     match look_up(&native, seen) {
         OnDisk::AsWritten => None,
         OnDisk::NotAFile => Some(format!("{what} {NOT_A_FILE}")),
-        OnDisk::Elsewhere {
-            real,
-            names,
-            ordinary,
-        } => {
+        OnDisk::Elsewhere { real, names, odd } => {
             let built_in = evaluate(rules, ws, "read_file", &real);
             let with_rules = evaluate_layers(rules, ws, layers, "read_file", &real);
             let there = if with_rules.decision > built_in.decision {
@@ -10145,8 +10174,8 @@ fn disk_issue(
                     "{what} leads to {} on disk ({})",
                     there.canonical_path, there.rule_id
                 ))
-            } else if !ordinary {
-                Some(format!("{what} {NOT_A_FILE}"))
+            } else if let Some(odd) = odd {
+                Some(format!("{what} {odd}"))
             } else {
                 (names > 1).then(|| format!("{what} has {names} names (hard links)"))
             }
@@ -10190,7 +10219,7 @@ fn target_on_disk(
         seen,
     );
     let v = match canonical.as_written {
-        Some(path) if ws.contains(&path) && v.decision < Decision::Deny => {
+        Some(path) if v.decision < Decision::Deny => {
             let there = path_on_disk(rules, ws, layers, action, v.clone(), &path, false, seen);
             if there.decision > v.decision {
                 there
@@ -10226,14 +10255,10 @@ fn path_on_disk(
     match look_up(&native, seen) {
         OnDisk::AsWritten => written,
         OnDisk::NotAFile => raise(written, &format!("it {NOT_A_FILE}")),
-        OnDisk::Elsewhere {
-            real,
-            names,
-            ordinary,
-        } => {
+        OnDisk::Elsewhere { real, names, odd } => {
             let hard_links = |v: AgentVerdict| {
-                if !ordinary {
-                    raise(v, &format!("it {NOT_A_FILE}"))
+                if let Some(odd) = odd {
+                    raise(v, &format!("it {odd}"))
                 } else if names > 1 {
                     raise(
                         v,
@@ -10482,6 +10507,15 @@ mod tests {
         command.replace("fC", &format!("f{other}"))
     }
 
+    fn here(root: &Path) -> Workspace {
+        let home = if cfg!(windows) {
+            "C:\\Users\\dev"
+        } else {
+            "/no-such-home/dev"
+        };
+        Workspace::of_this_system(&root.to_string_lossy(), home).unwrap()
+    }
+
     fn setup() -> (tempfile::TempDir, Workspace, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let base = PathBuf::from(plain(&std::fs::canonicalize(dir.path()).unwrap()));
@@ -10492,7 +10526,7 @@ mod tests {
         std::fs::write(root.join("src").join("a.rs"), "fn main() {}").unwrap();
         std::fs::write(outside.join("notes.txt"), "x").unwrap();
         junction(&root.join("escape"), &outside);
-        let ws = Workspace::windows(&root.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws = here(&root);
         (dir, ws, root)
     }
 
@@ -11067,7 +11101,7 @@ mod tests {
             &base.join("outside"),
         );
         std::fs::write(app.join(".gitignore"), "/target\n").unwrap();
-        let ws2 = Workspace::windows(&app.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws2 = here(&app);
         let v = evaluate_on_disk(rules(), &ws2, &[], "git add -A", ".");
         assert!(
             v.decision <= Decision::AllowWithAudit,
@@ -11120,8 +11154,7 @@ mod tests {
         let base = PathBuf::from(plain(&std::fs::canonicalize(outer.path()).unwrap()));
         std::fs::create_dir_all(base.join(".git")).unwrap();
         std::fs::create_dir_all(base.join("app").join("src")).unwrap();
-        let inner =
-            Workspace::windows(&base.join("app").to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let inner = here(&base.join("app"));
         let v = evaluate_on_disk(rules(), &inner, &[], "git add -A", ".");
         assert!(v.reason.contains("above the workspace"), "{v:?}");
         let v = evaluate_on_disk(rules(), &inner, &[], "git add src", ".");
@@ -11142,7 +11175,7 @@ mod tests {
             "target\n!.env.example\n**/node_modules\n",
         )
         .unwrap();
-        let ws2 = Workspace::windows(&app.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws2 = here(&app);
         let v = evaluate_on_disk(rules(), &ws2, &[], "git add -A", ".");
         assert!(
             v.decision <= Decision::AllowWithAudit,
@@ -11173,7 +11206,7 @@ mod tests {
         }
         std::fs::create_dir_all(app.join("sub").join("target")).unwrap();
         junction(&app.join("sub").join("target").join("lnk"), &outside);
-        let ws = Workspace::windows(&app.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws = here(&app);
         let add = |gitignore: &[u8], nested: Option<&[u8]>| {
             std::fs::write(app.join(".gitignore"), gitignore).unwrap();
             match nested {
@@ -11210,7 +11243,7 @@ mod tests {
         let top = PathBuf::from(plain(&std::fs::canonicalize(outer.path()).unwrap()));
         std::fs::create_dir_all(top.join(".git")).unwrap();
         std::fs::create_dir_all(top.join("w").join(".git")).unwrap();
-        let inner = Workspace::windows(&top.join("w").to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let inner = here(&top.join("w"));
         let v = evaluate_on_disk(rules(), &inner, &[], "git add -A", ".");
         assert!(v.reason.contains("above the workspace"), "{v:?}");
         let (_dir, ws, _root) = setup();
@@ -11305,6 +11338,26 @@ mod tests {
     }
 
     #[test]
+    fn io_2_a_folder_the_user_allowed_outside_is_followed_by_its_written_name_too() {
+        let (_dir, ws, root) = setup();
+        let base = root.parent().unwrap();
+        let shared = base.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("fine.txt"), "x").unwrap();
+        junction(&shared.join("a%62"), &base.join("outside"));
+        let place = shared.to_string_lossy().replace('\\', "/");
+        let mine = parse(&format!("ALLOW {place}/**"), RuleSource::User, true).unwrap();
+        let read = |name: &str| {
+            let target = format!("{place}/{name}");
+            evaluate_on_disk(rules(), &ws, &[&mine], "read_file", &target)
+        };
+        let v = read("fine.txt");
+        assert_eq!(v.decision, Decision::Allow, "{v:?}");
+        let v = read("a%62/notes.txt");
+        assert_eq!(v.decision, Decision::Deny, "{v:?}");
+    }
+
+    #[test]
     fn io_2_a_user_rule_cannot_reach_outside_through_a_link() {
         let (_dir, ws, _root) = setup();
         let mine = parse("ALLOW escape/**", RuleSource::User, true).unwrap();
@@ -11377,14 +11430,9 @@ mod tests {
             ] {
                 std::fs::write(folder.join(name), "x").unwrap();
             }
-            let make = match PathStyle::of_this_system() {
-                PathStyle::MacOs => Workspace::macos,
-                _ => Workspace::linux,
-            };
-            let ws = make(root.to_str().unwrap(), "/no-such-home/dev").unwrap();
             Project {
                 _dir: dir,
-                ws,
+                ws: here(&root),
                 root,
                 outside,
             }
@@ -11445,7 +11493,6 @@ mod tests {
                 "notes",
                 "settings",
                 "again",
-                "typed",
             ] {
                 for action in ["read_file", "write_file"] {
                     let v = p.decide(action, target);
@@ -11457,12 +11504,68 @@ mod tests {
                     "cat {target}: {v:?}"
                 );
             }
+            for action in ["read_file", "write_file", "cat typed"] {
+                let v = p.decide(action, "typed");
+                assert!(v.decision >= Decision::RequireApproval, "{action}: {v:?}");
+            }
             let v = p.decide("read_file", "code/a.rs");
             assert_eq!(v.decision, Decision::Allow, "{v:?}");
             let mine = parse("DENY secrets/**\nALLOW view/**", RuleSource::User, false).unwrap();
             for target in ["view/db.txt", "secrets/db.txt", "view/../secrets/db.txt"] {
                 let v = evaluate_on_disk(rules(), &p.ws, &[&mine], "read_file", target);
                 assert_eq!(v.decision, Decision::Deny, "{target}: {v:?}");
+            }
+        }
+
+        #[test]
+        fn plat_5_an_unclear_word_in_a_command_is_looked_up_by_its_exact_name() {
+            let p = project();
+            let commands = [
+                ("README.", "cat README."),
+                ("notes ", "cat 'notes '"),
+                ("notes ", "cat \"notes \""),
+                ("file:notes", "cat file:notes"),
+                ("notes%2e", "cat notes%2e"),
+                ("a\\b", "cat 'a\\b'"),
+                ("docs:", "cat docs://notes.txt"),
+                ("https:", "cat https://notes.txt"),
+                ("nul", "echo x > nul"),
+            ];
+            for (name, command) in commands {
+                if name != "nul" {
+                    let v = p.decide(command, ".");
+                    assert!(
+                        v.decision < Decision::RequireApproval,
+                        "{command} before the link: {v:?}"
+                    );
+                }
+                let to = if name.ends_with(':') {
+                    p.outside.clone()
+                } else {
+                    p.outside.join("notes.txt")
+                };
+                symlink(to, p.root.join(name)).unwrap();
+                let v = p.decide(command, ".");
+                assert!(v.decision >= Decision::RequireApproval, "{command}: {v:?}");
+                std::fs::remove_file(p.root.join(name)).unwrap();
+            }
+        }
+
+        #[test]
+        fn plat_5_words_that_cannot_be_a_file_need_no_question_off_windows() {
+            let p = project();
+            for command in [
+                "echo Done.".to_owned(),
+                "echo 'Done. '".to_owned(),
+                "rg 'console\\.log' src".to_owned(),
+                "echo https://example.com/a/b".to_owned(),
+                "cat src/a.rs/x".to_owned(),
+                format!("echo {}", "\u{e01}".repeat(200)),
+                format!("echo {}", "a/".repeat(3_000)),
+            ] {
+                let v = p.decide(&command, ".");
+                let start: String = command.chars().take(40).collect();
+                assert!(v.decision < Decision::RequireApproval, "{start}: {v:?}");
             }
         }
 
@@ -11530,23 +11633,28 @@ mod tests {
         }
 
         #[test]
-        fn plat_5_a_link_whose_place_is_not_text_asks_off_linux_names() {
+        fn plat_5_a_link_whose_place_is_not_text_asks_off_windows() {
             use std::os::unix::ffi::OsStrExt;
             let p = project();
-            let odd = p.outside.join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
-            if std::fs::write(&odd, "x").is_err() {
+            let odd = std::ffi::OsStr::from_bytes(b"odd-\xff");
+            if std::fs::write(p.root.join(odd), "x").is_err() {
                 assert_eq!(PathStyle::of_this_system(), PathStyle::MacOs);
                 return;
             }
-            symlink(&odd, p.root.join("to-odd")).unwrap();
+            symlink(p.root.join(odd), p.root.join("to-odd")).unwrap();
             p.asks("to-odd", "not valid text");
+            std::fs::write(p.outside.join(odd), "x").unwrap();
+            symlink(p.outside.join(odd), p.root.join("to-odd-outside")).unwrap();
+            let v = p.decide("read_file", "to-odd-outside");
+            assert_eq!(v.decision, Decision::Deny, "{v:?}");
         }
     }
 
     #[test]
     fn agp_13_only_the_web_demo_is_decided_without_looking_at_the_disk() {
         let (_dir, ws, _root) = setup();
-        assert_eq!(ws.paths, PathStyle::Windows);
+        assert_eq!(ws.paths, PathStyle::of_this_system());
+        assert_ne!(ws.paths, PathStyle::WebDemo);
         assert_eq!(Workspace::web_demo(rules()).paths, PathStyle::WebDemo);
         let demo = Workspace {
             paths: PathStyle::WebDemo,
@@ -11701,7 +11809,7 @@ mod tests {
         let root = PathBuf::from(plain(&std::fs::canonicalize(dir.path()).unwrap())).join("app");
         std::fs::create_dir_all(root.join("evil").join("hooks")).unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
-        let ws = Workspace::windows(&root.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws = here(&root);
         let mine = parse("ALLOW **", RuleSource::User, true).unwrap();
         let disk = |action: &str, target: &str| {
             evaluate_on_disk(rules(), &ws, &[&mine], action, target).decision
@@ -11729,7 +11837,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".husky")).unwrap();
         std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(git.join("config"), config).unwrap();
-        let ws = Workspace::windows(&root.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws = here(&root);
         (dir, ws, root)
     }
 
@@ -11783,7 +11891,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = PathBuf::from(plain(&std::fs::canonicalize(dir.path()).unwrap())).join("app");
         std::fs::create_dir_all(root.join("src")).unwrap();
-        let ws = Workspace::windows(&root.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws = here(&root);
         let lock = parse("DENY cmd:git push*", RuleSource::Locked, true).unwrap();
         let disk = |layers: &[&UserRules], action: &str, target: &str| {
             evaluate_on_disk(rules(), &ws, layers, action, target).decision
@@ -16359,7 +16467,7 @@ mod tests {
             in_git_config("sh $GIT_DIR/hooks/x"),
         )
         .unwrap();
-        let ws = Workspace::windows(&root.to_string_lossy(), "C:\\Users\\dev").unwrap();
+        let ws = here(&root);
         let write = |path: &str| evaluate_on_disk(rules(), &ws, &[], "write_file", path).decision;
         assert_eq!(write("elsewhere/hooks/x"), Decision::RequireApproval);
         assert!(write("src/a.rs") < Decision::RequireApproval);

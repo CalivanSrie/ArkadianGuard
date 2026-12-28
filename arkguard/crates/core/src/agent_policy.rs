@@ -439,6 +439,14 @@ impl Workspace {
         })
     }
 
+    pub fn of_this_system(root: &str, home: &str) -> Result<Workspace, String> {
+        match PathStyle::of_this_system() {
+            PathStyle::MacOs => Workspace::macos(root, home),
+            PathStyle::Linux => Workspace::linux(root, home),
+            PathStyle::Windows | PathStyle::WebDemo => Workspace::windows(root, home),
+        }
+    }
+
     pub fn linux(root: &str, home: &str) -> Result<Workspace, String> {
         Workspace::unix(root, home, "/home", PathStyle::Linux)
     }
@@ -661,6 +669,9 @@ fn percent_decoded(target: &str, decode: bool) -> String {
     target
 }
 
+const BACKSLASH_NAME: &str = "backslash in a name";
+const DOT_OR_SPACE_END: &str = "name that ends with a dot or a space";
+
 fn canonicalize_unix(
     target: &str,
     root: &str,
@@ -709,7 +720,7 @@ fn canonicalize_unix(
         unclear.push("environment variable");
     }
     if text.contains('\\') {
-        unclear.push("backslash in a name");
+        unclear.push(BACKSLASH_NAME);
     }
     let text = text.replace('\\', "/");
     let (base, rest) = if text == "~" || text.starts_with("~/") {
@@ -731,7 +742,7 @@ fn canonicalize_unix(
             }
             _ => {
                 if name.ends_with(['.', ' ']) {
-                    unclear.push("name that ends with a dot or a space");
+                    unclear.push(DOT_OR_SPACE_END);
                 }
                 if paths == PathStyle::MacOs && name.eq_ignore_ascii_case("..namedfork") {
                     unclear.push("fork of a file");
@@ -762,12 +773,10 @@ fn canonicalize_text(
         return canonicalize_unix(target, root, home, users_base, paths, decode, url_allowed);
     }
     let windows = paths.is_windows();
-    let target = percent_decoded(target, decode)
-        .split('\0')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .replace('\\', "/");
+    let decoded = percent_decoded(target, decode);
+    let before_nul = decoded.split('\0').next().unwrap_or("");
+    let keeps_space = windows && before_nul.trim_end_matches(' ') != before_nul.trim();
+    let target = before_nul.trim().replace('\\', "/");
     let target = match strip_prefix_ignore_case(&target, "file://") {
         Some(rest) => {
             let (host, path) = rest
@@ -807,6 +816,9 @@ fn canonicalize_text(
     let mut ambiguous = has_variable(&target).then_some("environment variable");
     if drive_relative {
         ambiguous = ambiguous.or(Some("drive-relative path"));
+    }
+    if keeps_space {
+        ambiguous = ambiguous.or(Some("space that is part of the name"));
     }
 
     let drive = target.len() >= 2
@@ -1283,6 +1295,18 @@ fn strip_null_redirects(text: &str) -> String {
         Some(re) => re.replace_all(text, " ${1}").into_owned(),
         None => text.to_owned(),
     }
+}
+
+fn writes_to_a_file_named_nul(action: &str) -> bool {
+    static NUL_NAME: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = NUL_NAME.get_or_init(|| {
+        RegexBuilder::new(r"[<>]\s*(?:\$null|nul)(?:\s|[;&|)]|$)")
+            .case_insensitive(true)
+            .build()
+            .ok()
+    });
+    re.as_ref()
+        .is_none_or(|re| re.is_match(&strip_messages(action)))
 }
 
 const SEGMENT_SEPARATORS: &str = "\n\r;&|";
@@ -2273,6 +2297,10 @@ struct Word {
 }
 
 fn split_words(action: &str, separators: &str) -> Vec<Word> {
+    words_in_every_dash(action, |text| split_text(text, separators))
+}
+
+fn split_text(text: &str, separators: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut program: Option<String> = None;
@@ -2294,7 +2322,7 @@ fn split_words(action: &str, separators: &str) -> Vec<Word> {
             }
         }
     };
-    for ch in with_ascii_dashes(&strip_null_redirects(&strip_messages(action))).chars() {
+    for ch in text.chars() {
         if COMMAND_SEPARATORS.contains(ch) {
             flush(&mut word, &mut program, command);
             program = None;
@@ -2419,6 +2447,10 @@ fn quote_kind(ch: char) -> Option<bool> {
 }
 
 fn shell_words(action: &str, shell: Shell) -> Vec<Word> {
+    words_in_every_dash(action, |text| shell_text(text, shell))
+}
+
+fn shell_text(text: &str, shell: Shell) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut quoted = false;
@@ -2444,7 +2476,6 @@ fn shell_words(action: &str, shell: Shell) -> Vec<Word> {
                 }
             }
         };
-    let text = with_ascii_dashes(&strip_null_redirects(&strip_messages(action)));
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match shell {
@@ -2643,8 +2674,39 @@ fn is_switch(word: &str) -> bool {
         && (name.len() <= 2 || rest.contains(':'))
 }
 
+const TYPOGRAPHIC_DASHES: [char; 3] = ['\u{2013}', '\u{2014}', '\u{2015}'];
+
 fn with_ascii_dashes(text: &str) -> String {
-    text.replace(['\u{2013}', '\u{2014}', '\u{2015}'], "-")
+    text.replace(TYPOGRAPHIC_DASHES, "-")
+}
+
+fn with_ascii_option_dashes(text: &str) -> String {
+    let mut starts = true;
+    text.chars()
+        .map(|c| {
+            if starts && TYPOGRAPHIC_DASHES.contains(&c) {
+                return '-';
+            }
+            starts = c.is_whitespace() || COMMAND_SEPARATORS.contains(c) || "\"'".contains(c);
+            c
+        })
+        .collect()
+}
+
+fn words_in_every_dash(action: &str, read: impl Fn(&str) -> Vec<Word>) -> Vec<Word> {
+    let text = strip_null_redirects(&strip_messages(action));
+    let mut out = read(&with_ascii_dashes(&text));
+    if !text.contains(TYPOGRAPHIC_DASHES) {
+        return out;
+    }
+    for reading in [with_ascii_option_dashes(&text), text] {
+        let first = out.last().map_or(0, |w| w.command + 1);
+        out.extend(read(&reading).into_iter().map(|w| Word {
+            command: first + w.command,
+            ..w
+        }));
+    }
+    out
 }
 
 pub(crate) fn fold_shell_quotes(text: &str) -> String {
@@ -2987,6 +3049,9 @@ fn command_path_issue(rules: &RuleSet, ws: &Workspace, action: &str) -> Option<S
         .iter()
         .filter(|r| r.match_kind == MatchKind::Path)
         .collect();
+    if ws.paths.is_unix() && writes_to_a_file_named_nul(action) {
+        return Some("nul and $null are ordinary names on this system, not a place where output disappears (that is /dev/null)".to_owned());
+    }
     if let Some(word) = wildcard_argument(action) {
         return Some(format!(
             "{} is a pattern of file names — it may name a protected file",
@@ -3048,7 +3113,9 @@ fn judge_reading(
     if c.is_url || !how.plain {
         return None;
     }
-    if let (false, Some(why)) = (how.bash, c.ambiguous) {
+    let told_by_the_disk =
+        ws.paths.is_unix() && matches!(c.ambiguous, Some(BACKSLASH_NAME | DOT_OR_SPACE_END));
+    if let (false, false, Some(why)) = (how.bash, told_by_the_disk, c.ambiguous) {
         return Some(format!("is an ambiguous path ({why})"));
     }
     if names.iter().any(|p| !ws.contains(p)) {
@@ -3688,6 +3755,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn agp_5_a_space_that_windows_keeps_in_a_name_makes_the_path_unclear() {
+        let ws = win();
+        for target in [
+            "\u{3000}lnk\\x.txt",
+            " lnk\\x.txt",
+            "\tlnk\\x.txt",
+            "\u{a0}src\\a.rs",
+            "src\\a.rs\u{a0}",
+            "src\\a.rs\u{2003}",
+        ] {
+            let v = decide(&ws, "read_file", target);
+            assert_eq!(
+                (v.decision, v.ambiguous),
+                (Decision::Deny, Some("space that is part of the name")),
+                "{target:?}"
+            );
+        }
+        for target in ["src\\a.rs", "src\\a.rs ", "src\\a.rs   ", "src\\my file.rs"] {
+            let v = decide(&ws, "read_file", target);
+            assert_eq!(v.decision, Decision::Allow, "{target:?}: {v:?}");
+        }
+    }
+
     fn unix() -> [Workspace; 2] {
         [
             Workspace::linux("/work/app", "/home/dev").unwrap(),
@@ -3725,6 +3816,56 @@ mod tests {
                     "{:?} {target:?}",
                     ws.paths
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_nul_is_a_file_and_not_a_place_where_output_disappears() {
+        for ws in unix() {
+            for cmd in [
+                "echo x > nul",
+                "echo x >NUL",
+                "echo x 2> nul; ls",
+                "echo x > $null",
+                "cat < nul",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision >= Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+            let v = decide(&ws, "echo x > /dev/null 2>&1", ".");
+            assert!(v.decision < Decision::RequireApproval, "{v:?}");
+        }
+        let v = decide(&win(), "echo x > nul", ".");
+        assert!(v.decision < Decision::RequireApproval, "{v:?}");
+    }
+
+    #[test]
+    fn plat_4_off_windows_patterns_and_sentences_in_a_command_are_left_to_the_disk() {
+        for ws in unix() {
+            for cmd in [
+                "rg 'console\\.log' src",
+                "grep 'Cargo\\.toml' README.md",
+                "git log origin/main..",
+                "git diff origin/main...",
+                "echo \"see docs/readme.\"",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+            for cmd in [
+                "cat ..\\..\\x",
+                "cat src\\..\\..\\x",
+                "cat secrets\\.env",
+                "cat \\.env",
+                "cat .e\\nv",
+                "cat ../x.",
+                "cat $HOME/x",
+                "cat ~bob/x",
+                "cat file:/etc/passwd",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision >= Decision::RequireApproval, "{cmd}: {v:?}");
             }
         }
     }

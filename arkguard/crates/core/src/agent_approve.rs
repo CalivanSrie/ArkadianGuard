@@ -411,9 +411,11 @@ pub fn confirm(
     let block = format!("{comment}\n{}\n", plan.rule_line);
     let text = with_block(&current, &block);
     let line_no = text.lines().count();
-    let before = crate::agent_rules::parse(&current, crate::agent_policy::RuleSource::User, true)
-        .map(|r| r.rules.len());
-    let after = crate::agent_rules::parse(&text, crate::agent_policy::RuleSource::User, true);
+    let before =
+        crate::agent_rules::parse_for_this_system(&current, crate::agent_policy::RuleSource::User)
+            .map(|r| r.rules.len());
+    let after =
+        crate::agent_rules::parse_for_this_system(&text, crate::agent_policy::RuleSource::User);
     let fits = matches!((&before, &after), (Ok(b), Ok(a)) if a.rules.len() == b + 1
         && a.rules.last().is_some_and(|r| r.line == line_no));
     if !fits {

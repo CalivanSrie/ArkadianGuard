@@ -343,8 +343,57 @@ mod imp {
         Err(WinSecError::Unsupported)
     }
 
+    #[cfg(not(unix))]
     pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
         Err(WinSecError::Unsupported)
+    }
+
+    #[cfg(unix)]
+    #[allow(
+        unsafe_code,
+        reason = "getpwuid_r fills a struct and a buffer that both live for the call, and its text is copied out before they go"
+    )]
+    pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
+        use std::os::unix::ffi::OsStrExt;
+        const CALL: &str = "getpwuid_r";
+        const MOST_ROOM: usize = 1 << 20;
+        let failed = |code: i32| WinSecError::Os { call: CALL, code };
+        let user = unsafe { libc::geteuid() };
+        let mut room = vec![0 as libc::c_char; 4096];
+        loop {
+            let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+            let mut found: *mut libc::passwd = std::ptr::null_mut();
+            let code = unsafe {
+                libc::getpwuid_r(
+                    user,
+                    entry.as_mut_ptr(),
+                    room.as_mut_ptr(),
+                    room.len(),
+                    &raw mut found,
+                )
+            };
+            if code == libc::ERANGE && room.len() < MOST_ROOM {
+                room.resize(room.len() * 4, 0);
+                continue;
+            }
+            if code != 0 {
+                return Err(failed(code));
+            }
+            if found.is_null() {
+                return Err(failed(libc::ENOENT));
+            }
+            let folder = unsafe { (*found).pw_dir };
+            if folder.is_null() {
+                return Err(failed(libc::ENOENT));
+            }
+            let text = unsafe { std::ffi::CStr::from_ptr(folder) }.to_bytes();
+            let folder = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(text));
+            return if folder.is_absolute() {
+                Ok(folder)
+            } else {
+                Err(failed(libc::ENOENT))
+            };
+        }
     }
 
     pub fn system_folder() -> Result<std::path::PathBuf, WinSecError> {
@@ -369,6 +418,48 @@ mod imp {
 
     pub fn restrict_to_owner(_folder: &Path, _sid: &str) -> Result<(), WinSecError> {
         Err(WinSecError::Unsupported)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    #[test]
+    fn plat_5_the_user_folder_comes_from_the_system_and_not_from_the_environment() {
+        let folder = super::profile_folder().unwrap();
+        assert!(folder.is_absolute() && folder.is_dir(), "{folder:?}");
+        assert_eq!(std::env::var_os("HOME").unwrap(), folder.as_os_str());
+        let exe = std::env::current_exe().unwrap();
+        let moved = std::process::Command::new(exe)
+            .args(["--exact", "acl::unix_tests::helper_prints_the_user_folder"])
+            .args(["--nocapture", "--include-ignored"])
+            .env("HOME", "/tmp/another-home")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&moved.stdout);
+        assert!(
+            said.contains(&format!("folder={}\n", folder.display())),
+            "{said}"
+        );
+    }
+
+    #[test]
+    #[ignore = "started by the test above with another HOME"]
+    fn helper_prints_the_user_folder() {
+        println!("folder={}", super::profile_folder().unwrap().display());
+    }
+
+    #[test]
+    fn plat_5_the_names_of_a_file_are_counted_off_windows() {
+        let dir = std::env::temp_dir().join(format!("arkguard-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one"), "x").unwrap();
+        let before = super::link_count(&dir.join("one"));
+        std::fs::hard_link(dir.join("one"), dir.join("two")).unwrap();
+        let after = super::link_count(&dir.join("two"));
+        let missing = super::link_count(&dir.join("not-there"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((before, after), (Ok(1), Ok(2)));
+        assert!(missing.is_err());
     }
 }
 

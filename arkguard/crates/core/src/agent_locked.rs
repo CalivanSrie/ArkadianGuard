@@ -191,7 +191,7 @@ pub fn load_from(base: &Path) -> LockedRules {
         Ok(text) => text,
         Err(why) => return not_used(why),
     };
-    match agent_rules::parse(&text, RuleSource::Locked, true) {
+    match agent_rules::parse_for_this_system(&text, RuleSource::Locked) {
         Ok(rules) => LockedRules {
             file: display_path(&path),
             state: LockedState::Used {
