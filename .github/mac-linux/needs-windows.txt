@@ -1,5 +1,4 @@
 agent_adapter::tests::cc_11_reviewer_d_cases_ask
-agent_adapter::tests::cc_12_decisions_are_logged_redacted_and_pruned_by_age
 agent_adapter::tests::cc_16_grep_results_errors_and_subfolders
 agent_fs::tests::agp_10_a_link_is_judged_by_the_users_rules_where_it_leads
 agent_fs::tests::agp_10_short_names_are_judged_by_the_real_long_name

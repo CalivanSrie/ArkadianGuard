@@ -171,24 +171,14 @@ fn serve_on(name: &str, ready: impl FnOnce(&str)) -> Result<(), OpError> {
 }
 
 pub fn report(record: &AgentRecord, time_ms: u64) -> Result<bool, String> {
-    report_to(pipe_name(), record, time_ms)
-}
-
-fn report_to(
-    name: Result<String, WinSecError>,
-    record: &AgentRecord,
-    time_ms: u64,
-) -> Result<bool, String> {
-    match name {
-        Ok(name) => report_on(&name, record, time_ms),
-        Err(WinSecError::Unsupported) => Ok(false),
-        Err(other) => Err(other.to_string()),
-    }
+    report_on(&pipe_name().map_err(|e| e.to_string())?, record, time_ms)
 }
 
 fn report_on(name: &str, record: &AgentRecord, time_ms: u64) -> Result<bool, String> {
-    let Some(mut file) = pipe_connect(name, HOOK_CONNECT_TRIES).map_err(|e| e.to_string())? else {
-        return Ok(false);
+    let mut file = match pipe_connect(name, HOOK_CONNECT_TRIES) {
+        Ok(Some(file)) => file,
+        Ok(None) | Err(WinSecError::Unsupported) => return Ok(false),
+        Err(other) => return Err(other.to_string()),
     };
     let line = json!({"type": "decision", "time_ms": time_ms, "record": record}).to_string();
     file.write_all(line.as_bytes())
@@ -407,23 +397,6 @@ mod tests {
     }
 
     #[test]
-    fn plat_1_where_no_service_can_run_a_decision_is_not_said_to_be_missing_there() {
-        let decision = record("pre-tool", Some("DENY"), "c1");
-        assert_eq!(
-            report_to(Err(WinSecError::Unsupported), &decision, 5),
-            Ok(false)
-        );
-        let failed = WinSecError::Os {
-            call: "OpenProcessToken",
-            code: 5,
-        };
-        assert!(report_to(Err(failed), &decision, 5).is_err());
-        if cfg!(not(windows)) {
-            assert_eq!(report(&decision, 5), Ok(false));
-        }
-    }
-
-    #[test]
     fn cc_14_the_service_passes_decisions_to_followers_only() {
         let name = format!(r"\\.\pipe\arkadianguard-test-svc-{}", std::process::id());
         let (tx, rx) = channel();
@@ -551,5 +524,33 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(day).unwrap();
         f.write_all(b"not json\n").unwrap();
         assert_eq!(activity(env, "ws1", 50).unwrap().unreadable, 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod where_no_service_can_run {
+    use super::*;
+
+    #[test]
+    fn plat_1_where_no_service_can_run_a_decision_is_not_said_to_be_missing_there() {
+        let decision = AgentRecord {
+            workspace_id: "ws1".into(),
+            agent: "claude-code".into(),
+            event: "pre-tool".into(),
+            tool: "Bash".into(),
+            decision: Some("DENY".into()),
+            rule: None,
+            what: "npm install .".into(),
+            redacted: Vec::new(),
+            call: None,
+            exact: true,
+            lowered: false,
+            input_sha256: None,
+        };
+        assert_eq!(report(&decision, 5), Ok(false));
+        assert!(
+            follow(|_| true).is_err(),
+            "whoever asks for the live view is told"
+        );
     }
 }
