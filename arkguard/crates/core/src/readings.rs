@@ -85,6 +85,22 @@ fn pattern(slot: &OnceLock<Option<Regex>>, source: impl Fn() -> String) -> Optio
     slot.get_or_init(|| Regex::new(&source()).ok()).as_ref()
 }
 
+pub(crate) fn after_colours(run: &str) -> &str {
+    static COLOURS: OnceLock<Option<Regex>> = OnceLock::new();
+    static BREAKS: OnceLock<Option<Regex>> = OnceLock::new();
+    let colours = pattern(&COLOURS, || {
+        r"^(?:(?:\x1b|\\(?:e|033|x1[bB]|u001[bB]))\[[0-9;]{0,20}[mK])+".to_owned()
+    });
+    let breaks = pattern(&BREAKS, || r"^(?:\\[nrt])+$".to_owned());
+    let end = colours.and_then(|c| c.find(run)).map_or(0, |m| m.end());
+    let rest = &run[end..];
+    if breaks.is_some_and(|b| b.is_match(rest)) {
+        ""
+    } else {
+        rest
+    }
+}
+
 pub(crate) fn without_unseen_parts(text: &str) -> Option<Reading> {
     static PARTS: OnceLock<Option<Regex>> = OnceLock::new();
     let parts = pattern(&PARTS, || {

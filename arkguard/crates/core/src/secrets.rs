@@ -13,6 +13,11 @@ const MAX_ROUNDS: usize = 16;
 const MIN_ROUNDS: usize = 3;
 const MAX_REPEATED_BYTES: usize = 12 * 1024 * 1024;
 const EMAIL_RULE: &str = "email-address";
+const NAMED_VALUES: [&str; 3] = [
+    "assigned-secret",
+    crate::labels::KEY_VALUE_RULE,
+    crate::labels::LABEL_RULE,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -475,6 +480,16 @@ impl SecretRules {
                    claimed: &mut Vec<(usize, usize)>,
                    findings: &mut Vec<ContentFinding>| {
             let beside_blanks = view.holds_blank(start, end);
+            let close = if NAMED_VALUES.contains(&named.rule_id) {
+                let sure = named.rule_id != crate::labels::LABEL_RULE;
+                crate::labels::end_of_quoted(text, start, end, sure)
+            } else {
+                end
+            };
+            let free = close > end
+                && !view.holds_blank(start, close)
+                && !claimed.iter().any(|&(s, e)| s < close && end < e);
+            let end = if free { close } else { end };
             let parts = if beside_blanks {
                 view.values_beside_blanks(start, value_start, end)
             } else {
@@ -961,8 +976,6 @@ pub(crate) fn looks_like_placeholder(value: &str) -> bool {
     const CONTAINS: &[&str] = &[
         "${",
         "{{",
-        "<",
-        ">",
         "%(",
         "$(",
         "process.env",
@@ -979,7 +992,11 @@ pub(crate) fn looks_like_placeholder(value: &str) -> bool {
     ];
     let lower = value.to_lowercase();
     let first = lower.chars().next();
+    let in_angles = lower
+        .split_once('<')
+        .is_some_and(|(_, rest)| rest.contains('>'));
     EXACT.contains(&lower.as_str())
+        || in_angles
         || CONTAINS.iter().any(|c| lower.contains(c))
         || lower.chars().all(|c| Some(c) == first)
         || lower
@@ -1510,6 +1527,137 @@ mod tests {
                 };
                 assert_eq!(places(&scan), places(&plain), "{level:?} {text}");
             }
+        }
+    }
+
+    fn left_of(text: &str, level: Tier) -> String {
+        let scan = rules().scan_level(text, level, &HashSet::new());
+        let mut left = text.to_owned();
+        for f in scan.findings.iter().rev() {
+            left.replace_range(f.start..f.end, "#");
+        }
+        left
+    }
+
+    #[test]
+    fn red_2_a_quoted_value_is_hidden_to_the_quote_that_closes_it() {
+        let all = [Tier::Strict, Tier::Data, Tier::Loose];
+        let cases: [(&str, &str, &[Tier]); 9] = [
+            (
+                r#"{"password": "Hunter2x\"Zq9Vb4Kw", "port": 1}"#,
+                r##"{"password": "#", "port": 1}"##,
+                &all,
+            ),
+            (
+                r#"{"password": "Hunter2x\\\"Zq9 Vb4Kw"}"#,
+                r##"{"password": "#"}"##,
+                &all,
+            ),
+            (
+                r#"declare -x DB_PASSWORD="Hunter2x\"Zq9Vb4Kw""#,
+                r##"declare -x DB_PASSWORD="#""##,
+                &all,
+            ),
+            (
+                "password: 'Hunter2x''Zq9Vb4Kw'\nport: 1",
+                "password: '#'\nport: 1",
+                &all[1..],
+            ),
+            (
+                r#"{"password": "Hunter2x Zq9Vb4Kw", "port": 1}"#,
+                r##"{"password": "#", "port": 1}"##,
+                &all[1..],
+            ),
+            (
+                r#"{"password": "Hunter2x<Zq9Vb4Kw", "port": 1}"#,
+                r##"{"password": "#", "port": 1}"##,
+                &all,
+            ),
+            (
+                r#"{"password": "Hunter2x>Zq9Vb4Kw"}"#,
+                r##"{"password": "#"}"##,
+                &all,
+            ),
+            (
+                r#"password = "C:\Hunter2x\" # the end"#,
+                r##"password = "#" # the end"##,
+                &all,
+            ),
+            (
+                r#"a("password=\"Hunter2x9\"", "next")"#,
+                r##"a("password=\"#\"", "next")"##,
+                &all[1..2],
+            ),
+        ];
+        for (text, left, levels) in cases {
+            for level in levels {
+                assert_eq!(left_of(text, *level), left, "{level:?} {text}");
+            }
+        }
+        for text in [
+            r#"{"password": "Enter your password", "port": "1"}"#,
+            r#"{"password": "Must have 8 characters or more"}"#,
+            r#"{"password": "<your password 1>"}"#,
+        ] {
+            assert_eq!(left_of(text, Tier::Data), text);
+        }
+        assert_eq!(
+            left_of(
+                r#"{"password": "Enter your password", "x": 1}"#,
+                Tier::Loose
+            ),
+            r##"{"password": "# your password", "x": 1}"##
+        );
+    }
+
+    #[test]
+    fn red_2_a_colour_or_a_written_line_break_after_a_secret_is_no_second_secret() {
+        let token = format!(
+            "ghp_{}",
+            &"ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..36]
+        );
+        for after in [
+            "\u{1b}[0m",
+            "\u{1b}[m\u{1b}[K",
+            "\u{1b}[0m:",
+            "\\u001b[0m",
+            "\\x1b[39m",
+            "\\n",
+            "\\r\\n",
+            "\u{1b}[0m\\n",
+        ] {
+            for level in [Tier::Strict, Tier::Data] {
+                for before in ["x ", "\u{1b}[32m"] {
+                    let text = format!("{before}{token}{after} y");
+                    assert_eq!(left_of(&text, level), format!("{before}#{after} y"));
+                }
+            }
+        }
+        for after in ["\u{1b}[0mZq9Vb4Kw", "\\nZq9Vb4Kw", "\u{1b}[31"] {
+            let left = left_of(&format!("x {token}{after} y"), Tier::Strict);
+            assert!(["x # y", "x ## y"].contains(&left.as_str()), "{left:?}");
+        }
+    }
+
+    #[test]
+    fn red_6_a_value_on_its_own_line_is_hidden_with_every_mark_inside() {
+        for mark in [";", ",", "\"", "'", "|", "&", "=", ":", "#"] {
+            for (before, after) in [
+                ("db:\n  password: ", "\n  port: 1\n"),
+                ("name     : x\r\npassword : ", "\r\nport     : 1\r\n"),
+                ("[db]\npassword = ", "\nport = 1\n"),
+            ] {
+                let text = format!("{before}Hunter2x{mark}Zq9Vb4Kw{after}");
+                let left = left_of(&text, Tier::Data);
+                assert_eq!(left, format!("{before}#{after}"), "{text}");
+            }
+        }
+        for text in [
+            "password: string, token: string\n",
+            "password: a, b, c and d\n",
+            "- password: the login, not the pin\n",
+        ] {
+            assert_eq!(left_of(text, Tier::Data), text);
         }
     }
 

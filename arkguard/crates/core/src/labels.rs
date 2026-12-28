@@ -287,7 +287,8 @@ pub(crate) fn value_typed_on(
 ) -> Option<usize> {
     let run = &rest[..rest.find(ends_value).unwrap_or(rest.len())];
     let typed_on = if after_a_secret {
-        !run.is_empty() && !is_harmless_tail(run, before, place)
+        let shown = crate::readings::after_colours(run);
+        !shown.is_empty() && !is_harmless_tail(shown, before, place)
     } else {
         run.starts_with(|c: char| c.is_ascii_alphanumeric())
             && run.chars().any(|c| c.is_ascii_digit())
@@ -618,7 +619,46 @@ fn is_call_or_index(value: &str) -> bool {
         || re(&R, || r"^[A-Za-z_][\w.:]*[(\[].*[)\]][?!;]*$".to_owned()).is_match(value)
 }
 
-fn alone_on_its_line(text: &str, key_start: usize, end: usize) -> bool {
+fn closing_quote(value: &str, quote: char) -> Option<usize> {
+    let mut letters = value.char_indices().take(MAX_VALUE_CHARS).peekable();
+    while let Some((at, c)) = letters.next() {
+        if c == '\n' {
+            return None;
+        }
+        let doubled = c == '\'' && letters.peek().is_some_and(|&(_, next)| next == c);
+        if c == '\\' || (c == quote && doubled) {
+            letters.next_if(|&(_, next)| next != '\n');
+        } else if c == quote {
+            return Some(at);
+        }
+    }
+    None
+}
+
+pub(crate) fn end_of_quoted(text: &str, start: usize, end: usize, sure: bool) -> usize {
+    let mut before = text[..start].chars().rev();
+    let Some(quote) = before.next().filter(|c| matches!(c, '"' | '\'')) else {
+        return end;
+    };
+    if before.next() == Some('\\') {
+        return end;
+    }
+    let Some(close) = closing_quote(&text[start..], quote).map(|at| start + at) else {
+        return end;
+    };
+    if close <= end {
+        return end;
+    }
+    let one_word = !text[end..close].contains(char::is_whitespace);
+    let digits = text[start..close].bytes().any(|b| b.is_ascii_digit());
+    if one_word || (sure && digits) {
+        close
+    } else {
+        end
+    }
+}
+
+fn starts_its_line(text: &str, key_start: usize) -> bool {
     let is_gap = |c: char| matches!(c, ' ' | '\t' | '*' | '`' | '"' | '\'' | '\u{FEFF}');
     let head = text[..key_start].trim_end_matches(is_gap);
     let head = ["export", "set", "-", "+", "#", ";", "//"]
@@ -626,9 +666,33 @@ fn alone_on_its_line(text: &str, key_start: usize, end: usize) -> bool {
         .find_map(|word| head.strip_suffix(word))
         .unwrap_or(head)
         .trim_end_matches([' ', '\t']);
+    head.is_empty() || head.ends_with('\n')
+}
+
+fn only_word_of_the_line(value: &str) -> usize {
+    let line = value.lines().next().unwrap_or_default();
+    let word = line.split_whitespace().next().unwrap_or_default();
+    let rest = line[word.len()..].trim_start();
+    if line.starts_with(word) && (rest.is_empty() || rest.starts_with(['#', ';'])) {
+        word.trim_end_matches([',', ';', '`']).len()
+    } else {
+        0
+    }
+}
+
+fn is_a_passphrase(value: &str) -> bool {
+    value.split_whitespace().count() <= 4
+        && value.split_whitespace().any(|word| {
+            word.len() >= 6
+                && word.bytes().any(|b| b.is_ascii_digit())
+                && word.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+}
+
+fn alone_on_its_line(text: &str, key_start: usize, end: usize) -> bool {
     let tail = text[end..].trim_start_matches(['`', '*', ';', '\r']);
     let spaced = tail.trim_start_matches([' ', '\t', '\r']);
-    (head.is_empty() || head.ends_with('\n'))
+    starts_its_line(text, key_start)
         && (spaced.is_empty()
             || spaced.starts_with('\n')
             || (spaced.len() < tail.len() && spaced.starts_with(['#', ';'])))
@@ -659,7 +723,9 @@ fn is_literal(found: &DataValue<'_>) -> bool {
         || is_call_or_index(value)
         || crate::secrets::looks_like_placeholder(value)
         || (!found.equals && !found.quoted && value.starts_with(['&', '*']))
-        || value.chars().any(char::is_whitespace)
+        || (!found.quoted && value.contains(['<', '>']))
+        || (value.contains(char::is_whitespace)
+            && !(password && found.quoted && is_a_passphrase(value)))
     {
         return false;
     }
@@ -790,6 +856,12 @@ pub fn data_values(text: &str) -> Vec<Found> {
         }
         if end != short {
             candidates.insert(0, end);
+        }
+        if wrapper.is_none() && !json && starts_its_line(text, key_start) {
+            let word = only_word_of_the_line(value);
+            if word > end && !value[end..word].contains(['=', ':']) {
+                candidates.insert(0, word);
+            }
         }
         for end in candidates {
             let mut value = &value[..end];
