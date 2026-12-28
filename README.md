@@ -165,6 +165,7 @@ The extensions are built with these open source projects. Every package carries 
 - [ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) (BSD-3-Clause) and [base64](https://github.com/marshallpierce/rust-base64) (MIT OR Apache-2.0): check the signature of a release
 - [getrandom](https://github.com/rust-random/getrandom) (MIT OR Apache-2.0): makes the random key of ArkadianVault
 - [windows-sys](https://github.com/microsoft/windows-rs) (MIT OR Apache-2.0): Windows functions, such as encryption for your account
+- [sha1](https://github.com/RustCrypto/hashes) (MIT OR Apache-2.0) and [miniz_oxide](https://github.com/Frommi/miniz_oxide) (MIT OR Zlib OR Apache-2.0): local history, a part of the paused desktop program that is still in this source
 - [vsce](https://github.com/microsoft/vscode-vsce) (MIT): makes the store package of the editor extension; our own packer follows its manifest layout
 - [Git](https://git-scm.com/) (GPL-2.0) and [GNU Coreutils](https://www.gnu.org/software/coreutils/coreutils.html) (GPL-3.0-or-later): names of command options, read mostly from the help and manual pages of these tools, so that the policy can recognise them. None of their code is included
 
