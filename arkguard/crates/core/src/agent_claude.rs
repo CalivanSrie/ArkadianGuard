@@ -7,6 +7,7 @@ pub const AGENT: &str = "claude-code";
 pub const MAX_HOOK_INPUT_BYTES: usize = 32 * 1024 * 1024;
 pub const HOOK_TIMEOUT_SECONDS: u64 = 30;
 pub const WEB_SEARCH_TARGET: &str = "https://web-search.invalid/";
+const MAX_WARNING_CHARS: usize = 1000;
 
 const NO_EFFECT_TOOLS: &[&str] = &[
     "Agent",
@@ -472,45 +473,66 @@ pub enum Answer {
 
 impl Answer {
     pub fn to_json(&self) -> Option<String> {
+        self.with_warnings(&[])
+    }
+
+    pub fn with_warnings(&self, warnings: &[String]) -> Option<String> {
+        let mut reply = serde_json::Map::new();
+        if let Some(told) = self.for_the_agent() {
+            reply.insert("hookSpecificOutput".to_owned(), told);
+        }
+        if !warnings.is_empty() {
+            reply.insert(
+                "systemMessage".to_owned(),
+                Value::from(for_the_user(warnings)),
+            );
+        }
+        (!reply.is_empty()).then(|| Value::Object(reply).to_string())
+    }
+
+    fn for_the_agent(&self) -> Option<Value> {
         let (decision, reason) = match self {
             Answer::Silent => return None,
             Answer::FailureNote(why) => {
-                return Some(
-                    json!({
-                        "hookSpecificOutput": {
-                            "hookEventName": "PostToolUseFailure",
-                            "additionalContext": format!("ArkadianGuard: {why}"),
-                        }
-                    })
-                    .to_string(),
-                );
+                return Some(json!({
+                    "hookEventName": "PostToolUseFailure",
+                    "additionalContext": format!("ArkadianGuard: {why}"),
+                }));
             }
             Answer::Replace(output, why) => {
-                return Some(
-                    json!({
-                        "hookSpecificOutput": {
-                            "hookEventName": "PostToolUse",
-                            "updatedToolOutput": output,
-                            "additionalContext": format!("ArkadianGuard: {why}"),
-                        }
-                    })
-                    .to_string(),
-                );
+                return Some(json!({
+                    "hookEventName": "PostToolUse",
+                    "updatedToolOutput": output,
+                    "additionalContext": format!("ArkadianGuard: {why}"),
+                }));
             }
             Answer::Ask(r) => ("ask", r),
             Answer::Deny(r) => ("deny", r),
         };
-        Some(
-            json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": decision,
-                    "permissionDecisionReason": format!("ArkadianGuard: {reason}"),
-                }
-            })
-            .to_string(),
-        )
+        Some(json!({
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": format!("ArkadianGuard: {reason}"),
+        }))
     }
+}
+
+fn for_the_user(warnings: &[String]) -> String {
+    let mut told = String::from("ArkadianGuard: ⚠ ");
+    let mut left = MAX_WARNING_CHARS;
+    for c in warnings.join(" · ⚠ ").chars() {
+        if left == 0 {
+            told.push('…');
+            break;
+        }
+        left -= 1;
+        if c.is_control() || crate::text::is_hidden_char(c) {
+            told.extend(c.escape_unicode());
+        } else {
+            told.push(c);
+        }
+    }
+    told
 }
 
 fn text<'a>(input: &'a Value, field: &str) -> Option<&'a str> {
@@ -1152,6 +1174,41 @@ mod tests {
         let deny: Value =
             serde_json::from_str(&Answer::Deny("x".into()).to_json().unwrap()).unwrap();
         assert_eq!(deny["hookSpecificOutput"]["permissionDecision"], "deny");
+    }
+
+    #[test]
+    fn dev_2_warnings_reach_the_user_beside_every_answer_and_decide_nothing() {
+        let warnings = [
+            "the rules are \u{1b}[31mnot used".to_owned(),
+            "b".to_owned(),
+        ];
+        let read = |answer: &Answer, warnings: &[String]| -> Value {
+            serde_json::from_str(&answer.with_warnings(warnings).unwrap()).unwrap()
+        };
+        assert_eq!(
+            read(&Answer::Silent, &warnings),
+            json!({"systemMessage": "ArkadianGuard: ⚠ the rules are \\u{1b}[31mnot used · ⚠ b"})
+        );
+        for answer in [
+            Answer::Ask("why".into()),
+            Answer::Deny("why".into()),
+            Answer::Replace(json!("x"), "why".into()),
+            Answer::FailureNote("why".into()),
+        ] {
+            let mut told = read(&answer, &warnings);
+            let plain: Value = serde_json::from_str(&answer.to_json().unwrap()).unwrap();
+            assert!(plain.get("systemMessage").is_none());
+            assert!(
+                told.as_object_mut()
+                    .unwrap()
+                    .remove("systemMessage")
+                    .is_some()
+            );
+            assert_eq!(told, plain, "the answer itself stays the same");
+        }
+        let long = read(&Answer::Silent, &["ก".repeat(20_000)]);
+        let told = long["systemMessage"].as_str().unwrap();
+        assert!(told.ends_with('…') && told.chars().count() < 1100);
     }
 
     fn fixture(name: &str) -> Vec<u8> {

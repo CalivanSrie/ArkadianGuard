@@ -13,34 +13,56 @@ pub enum AdminFileProblem {
     AccessList,
     OwnersIgnored,
     TooLarge { most: usize },
+    NotReadable,
     Io(io::Error),
 }
 
 #[derive(Debug)]
 pub struct AdminFileError {
     pub place: PathBuf,
+    pub is_folder: bool,
     pub why: AdminFileProblem,
 }
 
 impl fmt::Display for AdminFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let place = self.place.display();
+        let first = if self.is_folder {
+            "look at what is in it"
+        } else {
+            "read what it says now"
+        };
         match &self.why {
             AdminFileProblem::NotAFullPath => write!(f, "{place} is not a plain full path"),
-            AdminFileProblem::Link => write!(f, "{place} is a link"),
+            AdminFileProblem::Link => {
+                write!(f, "{place} is a link — the real one must be there itself")
+            }
             AdminFileProblem::NotAFile => write!(f, "{place} is not an ordinary file"),
             AdminFileProblem::NotAFolder => write!(f, "{place} is not a folder"),
+            AdminFileProblem::OtherOwner { owner } if self.is_folder => write!(
+                f,
+                "{place} is owned by the user with number {owner} — it must be owned by root (an administrator can {first} and then set it: sudo chown root '{place}')"
+            ),
             AdminFileProblem::OtherOwner { owner } => write!(
                 f,
-                "{place} is owned by the user with number {owner} — it must be owned by root (an administrator can set it: sudo chown root '{place}')"
+                "{place} is owned by the user with number {owner} — it must be owned by root (an administrator can {first} and then put a checked copy in its place: sudo install -o root -m 644 <checked copy> '{place}')"
             ),
             AdminFileProblem::OthersMayChange { mode } => write!(
                 f,
-                "users other than root may change {place} (permissions {mode:03o}) — only root may (an administrator can set it: sudo chmod go-w '{place}')"
+                "users other than root may change {place} (permissions {mode:03o}) — only root may (an administrator can {first} and then set it: sudo chmod go-w '{place}')"
             ),
             AdminFileProblem::AccessList => write!(
                 f,
-                "an access list lets someone change {place} — only root may (an administrator can remove the list: sudo chmod -N '{place}')"
+                "an access list lets someone change {place} — only root may (an administrator can {first} and then remove the list: sudo chmod -N '{place}')"
+            ),
+            AdminFileProblem::NotReadable if self.is_folder => write!(
+                f,
+                "cannot read {place}: this user may not open it (an administrator can allow it: sudo chmod a+rx '{place}')"
+            ),
+            AdminFileProblem::NotReadable => write!(
+                f,
+                "cannot read {place}: this user may not open it (an administrator can allow it: sudo chmod a+rx '{}' and sudo chmod a+r '{place}')",
+                self.place.parent().unwrap_or(&self.place).display()
             ),
             AdminFileProblem::OwnersIgnored => write!(
                 f,
@@ -93,10 +115,13 @@ mod imp {
         owner: u32,
     ) -> Result<Option<Vec<u8>>, AdminFileError> {
         match walk(top, path, most, owner) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(err) if matches!(err.why, AdminFileProblem::NotAFullPath) => Err(err),
-            Err(_) if nothing_at(path) => Ok(None),
-            Err(err) => Err(err),
+            Err(err)
+                if !matches!(err.why, AdminFileProblem::NotAFullPath)
+                    && path.parent().is_some_and(nothing_at) =>
+            {
+                Ok(None)
+            }
+            other => other,
         }
     }
 
@@ -104,29 +129,36 @@ mod imp {
         std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     }
 
-    fn walk(top: &Path, path: &Path, most: usize, owner: u32) -> Result<Vec<u8>, AdminFileError> {
-        let names = plain_names(top, path).ok_or_else(|| AdminFileError {
-            place: path.to_owned(),
-            why: AdminFileProblem::NotAFullPath,
-        })?;
+    pub(super) fn walk(
+        top: &Path,
+        path: &Path,
+        most: usize,
+        owner: u32,
+    ) -> Result<Option<Vec<u8>>, AdminFileError> {
+        let names = plain_names(top, path)
+            .ok_or_else(|| at(path, false)(AdminFileProblem::NotAFullPath))?;
         let mut place = top.to_owned();
         let mut held = crate::open_without_following(top)
             .map_err(AdminFileProblem::from)
             .and_then(|file| checked_folder(file, owner))
-            .map_err(at(&place))?;
+            .map_err(at(&place, true))?;
         let Some((name, folders)) = names.split_last() else {
-            return Err(at(&place)(AdminFileProblem::NotAFile));
+            return Err(at(&place, true)(AdminFileProblem::NotAFile));
         };
         for folder in folders {
             place.push(folder);
-            held = open_in(&held, folder)
-                .and_then(|file| checked_folder(file, owner))
-                .map_err(at(&place))?;
+            let Some(next) = open_in(&held, folder).map_err(at(&place, true))? else {
+                return Ok(None);
+            };
+            held = checked_folder(next, owner).map_err(at(&place, true))?;
         }
         place.push(name);
         open_in(&held, name)
-            .and_then(|file| checked_bytes(file, most, owner))
-            .map_err(at(&place))
+            .and_then(|file| {
+                file.map(|file| checked_bytes(file, most, owner))
+                    .transpose()
+            })
+            .map_err(at(&place, false))
     }
 
     fn plain_names<'a>(top: &Path, path: &'a Path) -> Option<Vec<&'a OsStr>> {
@@ -140,19 +172,22 @@ mod imp {
             .collect()
     }
 
-    fn at(place: &Path) -> impl Fn(AdminFileProblem) -> AdminFileError {
+    fn at(place: &Path, is_folder: bool) -> impl Fn(AdminFileProblem) -> AdminFileError {
         let place = place.to_owned();
         move |why| AdminFileError {
             place: place.clone(),
+            is_folder,
             why,
         }
     }
 
-    fn open_in(folder: &File, name: &OsStr) -> Result<File, AdminFileProblem> {
+    fn open_in(folder: &File, name: &OsStr) -> Result<Option<File>, AdminFileProblem> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         match openat(folder, name, flags, Mode::empty()) {
-            Ok(file) => Ok(File::from(file)),
+            Ok(file) => Ok(Some(File::from(file))),
+            Err(Errno::NOENT) => Ok(None),
             Err(Errno::LOOP) => Err(AdminFileProblem::Link),
+            Err(Errno::ACCESS) => Err(AdminFileProblem::NotReadable),
             Err(other) => Err(AdminFileProblem::Io(other.into())),
         }
     }
@@ -207,6 +242,7 @@ mod imp {
     pub(super) fn read(path: &Path, _: usize) -> Result<Option<Vec<u8>>, AdminFileError> {
         Err(AdminFileError {
             place: path.to_owned(),
+            is_folder: false,
             why: AdminFileProblem::Io(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "a file that only root may change exists only on Linux and macOS",
@@ -275,18 +311,94 @@ mod tests {
     }
 
     #[test]
-    fn plat_7_a_file_that_is_not_there_is_none_even_below_a_folder_others_may_change() {
+    fn plat_7_a_file_that_is_not_there_is_none_when_its_folder_is_safe_or_missing_too() {
         let top = top("none");
         for missing in ["folder/other.txt", "nothing/rules.txt", "nothing/a/b"] {
+            assert!(mine(&top, missing).unwrap().is_none(), "{missing}");
+        }
+        allow(&top, 0o777);
+        for missing in ["nothing/rules.txt", "nothing/a/b"] {
             assert!(mine(&top, missing).unwrap().is_none(), "{missing}");
             assert!(
                 read_admin_file(&top.join(missing), 64).unwrap().is_none(),
                 "{missing}"
             );
         }
-        allow(&top, 0o777);
-        assert!(mine(&top, "folder/other.txt").unwrap().is_none());
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn plat_7_an_unsafe_folder_of_the_locked_rules_is_said_even_when_the_file_is_gone() {
+        let top = top("gone");
+        let folder = top.join("folder");
+        std::fs::remove_file(folder.join(FILE)).unwrap();
+        let path = format!("folder/{FILE}");
+        assert!(mine(&top, &path).unwrap().is_none());
+        for mode in [0o775, 0o777] {
+            allow(&folder, mode);
+            refused(mine(&top, &path), &folder, "may change");
+        }
+        allow(&folder, 0o755);
+        allow(&top, 0o777);
+        refused(mine(&top, &path), &top, "may change");
+        allow(&top, 0o755);
+        if me() != 0 {
+            refused(
+                imp::read_below(&top, &top.join(&path), 64, 0),
+                &top,
+                "must be owned by root",
+            );
+        }
+        std::fs::remove_dir(&folder).unwrap();
+        symlink("a-drive-that-is-not-there", &folder).unwrap();
+        refused(mine(&top, &path), &folder, "is a link");
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn plat_7_the_folders_of_this_system_above_the_locked_rules_belong_to_root_alone() {
+        let above = if cfg!(target_os = "macos") {
+            "/Library/Application Support"
+        } else {
+            "/etc"
+        };
+        let nothing = Path::new(above).join("arkguard-there-is-no-such-file");
+        assert!(
+            imp::walk(Path::new("/"), &nothing, 64, 0)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn plat_7_what_puts_it_right_comes_after_looking_at_it() {
+        let say = |is_folder, why| {
+            let place = PathBuf::from("/a b/c");
+            AdminFileError {
+                place,
+                is_folder,
+                why,
+            }
+            .to_string()
+        };
+        let file = say(false, AdminFileProblem::OtherOwner { owner: 5 });
+        assert!(
+            file.contains("read what it says now and then put a checked copy in its place: sudo install -o root -m 644 <checked copy> '/a b/c'"),
+            "{file}"
+        );
+        assert!(!file.contains("chown"), "{file}");
+        let folder = say(true, AdminFileProblem::OtherOwner { owner: 5 });
+        assert!(
+            folder.contains("look at what is in it and then set it: sudo chown root '/a b/c'"),
+            "{folder}"
+        );
+        let open = say(false, AdminFileProblem::OthersMayChange { mode: 0o664 });
+        assert!(open.contains("read what it says now"), "{open}");
+        let closed = say(false, AdminFileProblem::NotReadable);
+        assert!(
+            closed.contains("sudo chmod a+rx '/a b' and sudo chmod a+r '/a b/c'"),
+            "{closed}"
+        );
     }
 
     #[test]
@@ -332,9 +444,9 @@ mod tests {
         allow(&top, 0o755);
         if me() != 0 {
             allow(&top.join(&path), 0o200);
-            refused(mine(&top, &path), &top.join(&path), "cannot read");
+            refused(mine(&top, &path), &top.join(&path), "sudo chmod a+r '");
             allow(&top.join("folder"), 0o000);
-            refused(mine(&top, &path), &top.join("folder"), "cannot read");
+            refused(mine(&top, &path), &top.join("folder"), "sudo chmod a+rx '");
             allow(&top.join("folder"), 0o755);
         }
         std::fs::remove_dir_all(&top).unwrap();
@@ -359,7 +471,7 @@ mod tests {
             &top.join("way"),
             "is a link",
         );
-        assert!(mine(&top, "way/nothing.txt").unwrap().is_none());
+        refused(mine(&top, "way/nothing.txt"), &top.join("way"), "is a link");
         refused(mine(&top, "folder"), &folder, "not an ordinary file");
         refused(
             mine(&top, &format!("folder/{FILE}/deeper")),

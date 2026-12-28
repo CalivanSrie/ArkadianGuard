@@ -1,8 +1,19 @@
-use super::{FILE_KEY_HEAD, KEY_LEN, Key, Purpose, VaultError};
+use super::{FILE_KEY_HEAD, KEY_LEN, Key, Purpose, STORES, VaultError};
 use crate::digest::hmac_sha256_bytes;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
+
+const PURPOSES: [Purpose; 4] = [
+    Purpose::History,
+    Purpose::Manifest,
+    Purpose::Blob,
+    Purpose::Journal,
+];
+const MOST_TRIED: usize = 1000;
 
 const CHECK_LEN: usize = 16;
 const CHECK_DOMAIN: &[u8] = b"ArkadianGuard/vault/key-file/check/v1";
@@ -123,10 +134,83 @@ pub(super) fn open(
         .map_err(|_| crypto("the data was changed, or it was encrypted with another key"))
 }
 
+pub(super) fn opens_data(root: &Path, key: &[u8; KEY_LEN]) -> io::Result<Option<bool>> {
+    let mut folders: Vec<PathBuf> = STORES.map(|store| root.join(store)).into();
+    let mut tried = 0;
+    while let Some(folder) = folders.pop() {
+        let Some(entries) = there(fs::read_dir(folder))? else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let Some(bytes) = there(fs::read(entry.path()))? else {
+                continue;
+            };
+            if !bytes.starts_with(SEAL_HEAD) {
+                continue;
+            }
+            if PURPOSES.iter().any(|p| open(key, *p, &bytes).is_ok()) {
+                return Ok(Some(true));
+            }
+            tried += 1;
+            if tried == MOST_TRIED {
+                return Ok(Some(false));
+            }
+        }
+    }
+    Ok((tried > 0).then_some(false))
+}
+
+fn there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::digest::hmac_sha256_hex;
+
+    #[test]
+    fn plat_6_whether_a_key_belongs_to_a_vault_is_seen_from_the_data_in_it() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let other = [8; KEY_LEN];
+        assert_eq!(opens_data(root, &KEY).unwrap(), None);
+        let deep = root.join("workspaces").join("id").join("blobs");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("plain.json"), "{}").unwrap();
+        assert_eq!(opens_data(root, &KEY).unwrap(), None, "nothing is sealed");
+        for (at, purpose) in PURPOSES.into_iter().enumerate() {
+            let name = deep.join(format!("{at}"));
+            fs::write(&name, seal(&KEY, purpose, b"text").unwrap()).unwrap();
+            assert_eq!(opens_data(root, &KEY).unwrap(), Some(true), "{purpose:?}");
+            assert_eq!(opens_data(root, &other).unwrap(), Some(false));
+            fs::remove_file(&name).unwrap();
+        }
+        let agent = root.join("agent").join("id");
+        fs::create_dir_all(&agent).unwrap();
+        fs::write(deep.join("cut"), SEAL_HEAD).unwrap();
+        fs::write(
+            agent.join("kept"),
+            seal(&KEY, Purpose::Blob, b"text").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            opens_data(root, &KEY).unwrap(),
+            Some(true),
+            "one damaged file does not make the right key a wrong one"
+        );
+    }
 
     const KEY: [u8; KEY_LEN] = [7; KEY_LEN];
     const EVERY: [(Purpose, &str); 4] = [

@@ -53,7 +53,7 @@ fn trusted(sid: &str) -> bool {
 pub fn judge(sec: &FileSecurity, what: &str, change: u32) -> Result<(), String> {
     if !trusted(&sec.owner) {
         return Err(format!(
-            "the {what} is owned by {} — it must be owned by Administrators or SYSTEM (an administrator can set it: icacls <{what}> /setowner *S-1-5-32-544)",
+            "the {what} is owned by {} — it must be owned by Administrators or SYSTEM (an administrator can look at what is in it and then set it: icacls <{what}> /setowner *S-1-5-32-544)",
             sec.owner
         ));
     }
@@ -136,7 +136,13 @@ impl LockedRules {
         }
     }
 
-    fn not_used(path: &Path, why: String) -> Self {
+    fn not_used(path: &Path, mut why: String) -> Self {
+        if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            why.push_str(
+                " · there is no file with locked rules in it now: if none are meant to be there, the folder can be removed",
+            );
+        }
         Self::without_rules(path, LockedState::NotUsed { why })
     }
 
@@ -162,6 +168,10 @@ impl LockedRules {
 }
 
 pub fn load() -> LockedRules {
+    #[cfg(test)]
+    if let Some(base) = tests::PRETEND.with_borrow(Clone::clone) {
+        return tests::load_below(&base);
+    }
     if cfg!(unix) {
         load_file_of_root(Path::new(FILE_OF_ROOT))
     } else {
@@ -206,11 +216,28 @@ pub fn load_from(base: &Path) -> LockedRules {
     let path = folder.join(LOCKED_FILE);
     let not_used = |why: String| LockedRules::not_used(&path, why);
     let file_sec = match arkguard_winsec::file_security(&path) {
-        Ok(sec) => sec,
-        Err(e) if missing(&e) => {
+        Ok(sec) => Some(sec),
+        Err(e) if missing(&e) => None,
+        Err(e) => return not_used(format!("cannot read its permissions: {e}")),
+    };
+    match std::fs::symlink_metadata(&folder) {
+        Ok(meta) if special_entry(&meta).is_some() || !meta.is_dir() => {
+            return not_used("its folder is a link or not a plain folder".to_owned());
+        }
+        Ok(_) => {}
+        Err(e) if file_sec.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
             return LockedRules::without_rules(&path, LockedState::Absent);
         }
-        Err(e) => return not_used(format!("cannot read its permissions: {e}")),
+        Err(e) => return not_used(format!("cannot read its folder: {e}")),
+    }
+    if let Err(why) = arkguard_winsec::file_security(&folder)
+        .map_err(|e| format!("cannot read the folder's permissions: {e}"))
+        .and_then(|folder_sec| judge(&folder_sec, "folder", FOLDER_CHANGE))
+    {
+        return not_used(why);
+    }
+    let Some(file_sec) = file_sec else {
+        return LockedRules::without_rules(&path, LockedState::Absent);
     };
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if special_entry(&meta).is_some() || !meta.is_file() => {
@@ -219,18 +246,7 @@ pub fn load_from(base: &Path) -> LockedRules {
         Ok(_) => {}
         Err(e) => return not_used(format!("cannot read it: {e}")),
     }
-    match std::fs::symlink_metadata(&folder) {
-        Ok(meta) if special_entry(&meta).is_some() || !meta.is_dir() => {
-            return not_used("its folder is a link or not a plain folder".to_owned());
-        }
-        Ok(_) => {}
-        Err(e) => return not_used(format!("cannot read its folder: {e}")),
-    }
-    let checks = arkguard_winsec::file_security(&folder)
-        .map_err(|e| format!("cannot read the folder's permissions: {e}"))
-        .and_then(|folder_sec| judge(&folder_sec, "folder", FOLDER_CHANGE))
-        .and_then(|()| judge(&file_sec, "file", FILE_CHANGE));
-    if let Err(why) = checks {
+    if let Err(why) = judge(&file_sec, "file", FILE_CHANGE) {
         return not_used(why);
     }
     match read_bounded(&path) {
@@ -256,10 +272,37 @@ fn text_of(bytes: Vec<u8>) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::agent_policy::{Decision, RuleSet, Workspace, evaluate};
     use arkguard_winsec::AceEntry;
+    use std::cell::RefCell;
+
+    thread_local! {
+        pub(crate) static PRETEND: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn load_below(base: &Path) -> LockedRules {
+        if cfg!(unix) {
+            load_file_of_root(&base.join(LOCKED_FOLDER).join(LOCKED_FILE))
+        } else {
+            load_from(base)
+        }
+    }
+
+    pub(crate) fn with_locked_rules_of_an_ordinary_user<T>(then: impl FnOnce() -> T) -> T {
+        let base = tempfile::tempdir().unwrap();
+        std::fs::create_dir(base.path().join(LOCKED_FOLDER)).unwrap();
+        std::fs::write(
+            base.path().join(LOCKED_FOLDER).join(LOCKED_FILE),
+            "ALLOW **\n",
+        )
+        .unwrap();
+        PRETEND.set(Some(base.path().to_owned()));
+        let done = then();
+        PRETEND.set(None);
+        done
+    }
 
     const ADMINS: &str = "S-1-5-32-544";
     const SYSTEM: &str = "S-1-5-18";
@@ -384,6 +427,22 @@ mod tests {
     }
 
     #[test]
+    fn agp_11_an_unsafe_folder_is_said_even_when_the_file_with_the_rules_is_gone() {
+        let base = tempfile::tempdir().unwrap();
+        assert!(matches!(load_below(base.path()).state, LockedState::Absent));
+        std::fs::create_dir(base.path().join(LOCKED_FOLDER)).unwrap();
+        let gone = load_below(base.path());
+        let LockedState::NotUsed { why } = &gone.state else {
+            panic!("{:?}", gone.state)
+        };
+        assert!(
+            why.contains("there is no file with locked rules in it now"),
+            "{why}"
+        );
+        assert!(gone.warning().unwrap().contains("are not used"));
+    }
+
+    #[test]
     fn dev_2_no_program_data_folder_is_said_not_taken_as_no_locked_file() {
         let off = load_in(Err(WinSecError::Unsupported));
         assert!(off.rules.is_none());
@@ -457,8 +516,10 @@ mod tests {
 
         #[test]
         fn plat_7_a_locked_file_an_ordinary_user_made_is_not_used() {
-            let base =
-                std::env::temp_dir().join(format!("arkguard-locked-unix-{}", std::process::id()));
+            let base = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("arkguard-locked-unix-{}", std::process::id()));
             std::fs::create_dir_all(&base).unwrap();
             let file = base.join(LOCKED_FILE);
             std::fs::write(&file, "ALLOW **\n").unwrap();
@@ -547,22 +608,22 @@ mod tests {
                 (
                     ["chown", "0", FILE_OF_ROOT],
                     ["chown", &me, FILE_OF_ROOT],
-                    "must be owned by root",
+                    "sudo install -o root -m 644 <checked copy> '",
                 ),
                 (
                     ["chown", "0", folder],
                     ["chown", &me, folder],
-                    "must be owned by root",
+                    "sudo chown root '",
                 ),
                 (
                     ["chmod", "644", FILE_OF_ROOT],
                     ["chmod", "600", FILE_OF_ROOT],
-                    "cannot read",
+                    "and sudo chmod a+r '",
                 ),
                 (
                     ["chmod", "755", folder],
                     ["chmod", "700", folder],
-                    "cannot read",
+                    "sudo chmod a+rx '",
                 ),
             ] {
                 sudo(&change);
@@ -602,6 +663,14 @@ mod tests {
             put(&b"#".repeat(MAX_FILE_BYTES + 1));
             assert!(why_not().contains("larger than"), "{}", why_not());
             sudo(&["rm", FILE_OF_ROOT]);
+            assert!(matches!(load().state, LockedState::Absent));
+            sudo(&["chmod", "777", folder]);
+            let why = why_not();
+            assert!(
+                why.contains("permissions 777") && why.contains("no file with locked rules"),
+                "{why}"
+            );
+            sudo(&["chmod", "755", folder]);
             sudo(&["ln", "-s", "/etc/hosts", FILE_OF_ROOT]);
             assert!(why_not().contains("is a link"), "{}", why_not());
         }

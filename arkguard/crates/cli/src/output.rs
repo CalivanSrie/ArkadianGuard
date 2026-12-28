@@ -1706,7 +1706,10 @@ pub fn agent_rules(o: &RulesView) -> Human {
         o.workspace_id
     ));
     match &o.locked {
-        LockedState::Absent => {}
+        LockedState::Absent => h.line(format!(
+            "no rules locked by an administrator (looked for in {})",
+            o.locked_file
+        )),
         LockedState::Used { rules } => {
             h.line(format!(
                 "locked rules from your administrator ({}) — {rules}, checked before yours:",

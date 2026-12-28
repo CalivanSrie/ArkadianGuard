@@ -24,7 +24,6 @@ agent_fs::tests::io_2_quoted_words_option_values_and_bash_drive_readings_are_loo
 agent_fs::tests::io_2_separators_spaces_and_folders_as_the_shells_read_them
 agent_fs::tests::io_2_the_gitignore_reading_skips_only_what_is_sure
 agent_fs::tests::io_2_whole_words_and_numbered_clusters_are_looked_at_on_disk
-agent_ops::tests::pol_3_a_broken_rules_file_is_not_used_and_said_every_time
 agent_vault::tests::vlt_2_a_path_through_a_junction_is_not_kept_or_restored
 appdirs::tests::log_6_same_folder_under_two_spellings
 appdirs::tests::names_follow_design_3_4

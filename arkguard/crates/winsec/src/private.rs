@@ -37,7 +37,7 @@ impl fmt::Display for Refusal {
                 "this drive ignores who owns a file (\"Ignore ownership on this volume\"), so every user may open it",
             ),
             Refusal::ParentOpenToAll => f.write_str(
-                "every user may rename or replace what is in the folder around it",
+                "other users may rename or replace what is in the folder around it",
             ),
             Refusal::TooLarge { most } => write!(f, "it is larger than {most} bytes"),
         }
@@ -96,6 +96,7 @@ mod imp {
     const FOLDER_MODE: u32 = 0o700;
     const EVERY_BIT: u32 = 0o7777;
     const WRITTEN_BY_ALL: u32 = 0o002;
+    const WRITTEN_BY_GROUP: u32 = 0o020;
     const ONLY_OWN_NAMES: u32 = 0o1000;
     const ROOT: u32 = 0;
     const TRIES: u32 = 10;
@@ -149,11 +150,24 @@ mod imp {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let meta = std::fs::metadata(around)?;
-        let anyone = meta.mode() & WRITTEN_BY_ALL != 0 && meta.mode() & ONLY_OWN_NAMES == 0;
+        let others = if group_of_mine_alone(meta.gid()) {
+            WRITTEN_BY_ALL
+        } else {
+            WRITTEN_BY_ALL | WRITTEN_BY_GROUP
+        };
+        let anyone = meta.mode() & others != 0 && meta.mode() & ONLY_OWN_NAMES == 0;
         if anyone || ![me(), ROOT].contains(&meta.uid()) {
             return refused(Refusal::ParentOpenToAll);
         }
+        if cfg!(target_os = "macos") && access::lets_someone_change(&crate::open_ordinary(around)?)?
+        {
+            return refused(Refusal::ParentOpenToAll);
+        }
         Ok(())
+    }
+
+    pub(super) fn group_of_mine_alone(group: u32) -> bool {
+        cfg!(not(target_os = "macos")) && group == me()
     }
 
     fn private_folder(path: &Path) -> Result<File, PrivateError> {
@@ -211,13 +225,25 @@ mod imp {
                 }
             }
         };
-        let mut bytes = Vec::new();
-        let limit = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
-        file.take(limit).read_to_end(&mut bytes)?;
-        if bytes.len() > most {
+        read_in_one_place(file, most).map(Some)
+    }
+
+    fn read_in_one_place(mut file: File, most: usize) -> Result<Vec<u8>, PrivateError> {
+        let mut bytes = vec![0; most.saturating_add(1)];
+        let mut got = 0;
+        while let Some(rest) = bytes.get_mut(got..).filter(|rest| !rest.is_empty()) {
+            match file.read(rest) {
+                Ok(0) => break,
+                Ok(more) => got += more,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if got > most {
             return refused(Refusal::TooLarge { most });
         }
-        Ok(Some(bytes))
+        bytes.truncate(got);
+        Ok(bytes)
     }
 
     fn drop_half_made_name(folder: &File, path: &Path, file: &File) -> Result<(), PrivateError> {
@@ -455,6 +481,13 @@ mod tests {
         allow(around, 0o1777);
         make_folder_private(&folder).unwrap();
         allow(around, 0o775);
+        let made = make_folder_private(&folder);
+        if imp::group_of_mine_alone(std::fs::metadata(around).unwrap().gid()) {
+            made.unwrap();
+        } else {
+            assert_eq!(why(made), Refusal::ParentOpenToAll);
+        }
+        allow(around, 0o755);
         make_folder_private(&folder).unwrap();
         symlink("mine", around.join("link")).unwrap();
         assert_eq!(
@@ -531,6 +564,70 @@ mod tests {
         assert_eq!(read(&folder, KEY).unwrap().unwrap(), b"secret");
         grant("everyone allow read", &folder.join(KEY));
         assert_eq!(why(read(&folder, KEY)), Refusal::AccessList);
+        grant("everyone allow delete_child", &around);
+        assert_eq!(why(make_folder_private(&folder)), Refusal::ParentOpenToAll);
         std::fs::remove_dir_all(&around).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "makes a disk image and mounts it twice: only for a test machine"]
+    fn plat_6_a_drive_that_ignores_owners_holds_no_key() {
+        struct Mounted(PathBuf);
+        impl Drop for Mounted {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("/usr/bin/hdiutil")
+                    .args(["detach", "-force"])
+                    .arg(&self.0)
+                    .status();
+            }
+        }
+        let hdiutil = |args: &[&str]| {
+            let done = std::process::Command::new("/usr/bin/hdiutil")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(done.success(), "{args:?}");
+        };
+        let folder = folder("drive");
+        let image = folder.join("drive.dmg");
+        let image = image.to_str().unwrap();
+        hdiutil(&[
+            "create",
+            "-size",
+            "10m",
+            "-fs",
+            "HFS+",
+            "-volname",
+            "arkguard-test",
+            image,
+        ]);
+        for (owners, kept) in [("off", false), ("on", true)] {
+            let drive = folder.join(owners);
+            std::fs::create_dir(&drive).unwrap();
+            hdiutil(&[
+                "attach",
+                "-nobrowse",
+                "-owners",
+                owners,
+                "-mountpoint",
+                drive.to_str().unwrap(),
+                image,
+            ]);
+            let _drive = Mounted(drive.clone());
+            let held = std::fs::File::open(&drive).unwrap();
+            assert_eq!(crate::access::owners_are_ignored(&held).unwrap(), !kept);
+            drop(held);
+            let mine = drive.join(owners);
+            std::fs::create_dir(&mine).unwrap();
+            if kept {
+                assert!(write(&mine, b"secret").unwrap());
+                assert_eq!(read(&mine, KEY).unwrap().unwrap(), b"secret");
+            } else {
+                assert_eq!(why(write(&mine, b"secret")), Refusal::OwnersIgnored);
+                assert!(names(&mine).is_empty(), "nothing is stored there");
+            }
+        }
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
     }
 }

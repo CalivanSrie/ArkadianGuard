@@ -934,7 +934,7 @@ fn dispatch(env: &Env, p: &Parsed) -> Result<u8, OpError> {
             if !claim_hook_answer() {
                 return Ok(settled_hook_exit(HOOK_WRITE_WAIT + Duration::from_secs(1)));
             }
-            if let Some(answer) = o.answer.to_json()
+            if let Some(answer) = o.answer.with_warnings(&o.warnings)
                 && !write_reply(&mut std::io::stdout().lock(), &answer)
             {
                 return Ok(settle_hook(output::EXIT_HOOK_BLOCK));

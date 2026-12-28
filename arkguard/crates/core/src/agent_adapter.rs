@@ -1817,14 +1817,22 @@ fn decide_with(
         }
     };
     let mut worst: Option<(Decision, String, String, String, bool)> = None;
+    let mut warnings: Vec<String> = Vec::new();
     for (action, target) in &checks {
         let (decision, rule, why, lowered) = match agent_ops::eval(env, root, action, target) {
-            Ok(v) => (
-                v.verdict.decision,
-                v.verdict.rule_id.clone(),
-                engine_reason(&v.verdict),
-                v.verdict.lowered,
-            ),
+            Ok(v) => {
+                for warning in v.warnings {
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                (
+                    v.verdict.decision,
+                    v.verdict.rule_id.clone(),
+                    engine_reason(&v.verdict),
+                    v.verdict.lowered,
+                )
+            }
             Err(e) if e.kind == ErrorKind::Input => (
                 Decision::RequireApproval,
                 "ADAPTER-CANNOT-CHECK".to_owned(),
@@ -1935,6 +1943,7 @@ fn decide_with(
         Decision::Deny => Answer::Deny(why),
     };
     let mut v = view(Some(decision), Some(rule), what, answer);
+    v.warnings = warnings;
     v.vault = vault;
     v.lowered = lowered && decision == engine_decision;
     Ok(v)
@@ -3939,6 +3948,66 @@ mod tests {
         .unwrap();
         assert_eq!(w.rule.as_deref(), Some("VAULT-NOT-KEPT"), "{:?}", w.answer);
         assert!(matches!(w.answer, Answer::Ask(_)));
+    }
+
+    fn told_to_the_user(view: &HookView) -> serde_json::Value {
+        serde_json::from_str(&view.answer.with_warnings(&view.warnings).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn agp_11_the_hook_says_every_time_that_locked_rules_are_not_used() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let read = hook_json("Read", json!({"file_path": ws.join("README.md")}), &ws);
+        let quiet = hook(env, root, &read).unwrap();
+        assert_eq!(quiet.answer, Answer::Silent);
+        assert!(quiet.warnings.is_empty(), "{:?}", quiet.warnings);
+        let secret = hook_json("Read", json!({"file_path": ws.join(".env")}), &ws);
+        let command = hook_json("Bash", json!({"command": "git status && ls src"}), &ws);
+        crate::agent_locked::tests::with_locked_rules_of_an_ordinary_user(|| {
+            for call in [&read, &read, &secret, &command] {
+                let view = hook(env, root, call).unwrap();
+                assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
+                let told = told_to_the_user(&view);
+                let message = told["systemMessage"].as_str().unwrap();
+                assert!(
+                    message.contains("the locked agent rules in")
+                        && message.contains("are not used"),
+                    "{message}"
+                );
+                let decision = &told["hookSpecificOutput"]["permissionDecision"];
+                assert_eq!(decision == "deny", call == &secret, "{told}");
+            }
+        });
+    }
+
+    #[test]
+    fn pol_3_the_hook_says_every_time_that_the_users_rules_are_not_used() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let folder = env.dirs.config.join("agent-rules");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{}.txt", workspace_id(root))),
+            "DENY **\nMAYBE x\n",
+        )
+        .unwrap();
+        let read = hook_json("Read", json!({"file_path": ws.join("README.md")}), &ws);
+        for _ in 0..2 {
+            let view = hook(env, root, &read).unwrap();
+            assert_eq!(view.answer, Answer::Silent);
+            let told = told_to_the_user(&view);
+            let message = told["systemMessage"].as_str().unwrap();
+            assert!(
+                message.contains("your agent rules in") && message.contains("line 2"),
+                "{message}"
+            );
+            assert!(told.get("hookSpecificOutput").is_none(), "{told}");
+        }
     }
 
     #[test]

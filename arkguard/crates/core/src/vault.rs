@@ -11,6 +11,7 @@ mod file_key;
 
 pub const LAYOUT_DIR: &str = "v2";
 pub const LEGACY_PLAIN_DIR: &str = "workspaces";
+const STORES: [&str; 2] = ["workspaces", "agent"];
 const KEY_FILE: &str = "vault.key";
 #[cfg(unix)]
 const ID_FILE: &str = "vault.keyid";
@@ -184,7 +185,7 @@ mod keeper {
 #[cfg(unix)]
 mod keeper {
     pub(super) use super::file_key::{from_file, open, seal};
-    use super::file_key::{id_of, to_file};
+    use super::file_key::{id_of, opens_data, to_file};
     use super::{ID_FILE, KEY_FILE, KEY_LEN, KEY_READ_WAIT, VaultError, io_error};
     use arkguard_winsec::{
         HALF_MADE_FILE, PrivateError, Refusal, read_private_file, write_new_private_file,
@@ -250,19 +251,33 @@ mod keeper {
 
     pub(super) fn confirm(root: &Path, key: &[u8; KEY_LEN]) -> Result<(), VaultError> {
         let wanted = id_of(key)?;
+        let unusable = |why: &str| {
+            Err(VaultError::KeyUnreadable {
+                detail: why.to_owned(),
+            })
+        };
         for _ in 0..CONFIRM_TRIES {
             match read_named(root, ID_FILE)? {
                 Some(found) if found == wanted => return Ok(()),
                 Some(_) => std::thread::sleep(KEY_READ_WAIT),
+                None if opens_data(root, key).map_err(io_error)? == Some(false) => {
+                    return unusable(
+                        "it is the key of another vault (none of the snapshots here opens with it) · put back the key that belongs to this vault, and delete no key file until the old snapshots open again",
+                    );
+                }
                 None => {
                     write_named(root, ID_FILE, &wanted)?;
                 }
             }
         }
-        Err(VaultError::KeyUnreadable {
-            detail: "it is the key of another vault (vault/v2/vault.keyid does not fit it) · put back the key that belongs to this vault"
-                .to_owned(),
-        })
+        if opens_data(root, key).map_err(io_error)? == Some(true) {
+            return unusable(
+                "snapshots here open with it, but vault/v2/vault.keyid names another key · that file is probably from another vault: move it away and try again, and delete no key file until all your snapshots open",
+            );
+        }
+        unusable(
+            "it is the key of another vault (vault/v2/vault.keyid does not fit it) · put back the key that belongs to this vault, and delete no key file until the old snapshots open again",
+        )
     }
 }
 
@@ -412,7 +427,7 @@ fn make_private(folder: &Path) -> Result<(), VaultError> {
 }
 
 fn has_data(root: &Path) -> Result<bool, VaultError> {
-    for store in ["workspaces", "agent"] {
+    for store in STORES {
         match fs::read_dir(root.join(store)) {
             Ok(mut entries) => {
                 if entries.next().is_some() {
@@ -531,6 +546,46 @@ mod tests {
             key.keyed_id("t", b"x"),
             "an empty vault may get a new key, and its mark follows"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_6_a_key_without_a_mark_must_open_the_old_data_before_it_is_marked() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("one").join(LAYOUT_DIR);
+        let other = home.path().join("two").join(LAYOUT_DIR);
+        let key = VaultKey::open_or_create(&root).unwrap();
+        VaultKey::open_or_create(&other).unwrap();
+        let store = root.join("workspaces").join("0123456789abcdef");
+        fs::create_dir_all(&store).unwrap();
+        let sealed = key.seal(Purpose::History, b"old").unwrap();
+        fs::write(store.join("history"), &sealed).unwrap();
+        let own = fs::read(root.join(KEY_FILE)).unwrap();
+        let mark = fs::read(root.join(ID_FILE)).unwrap();
+        let foreign = fs::read(other.join(KEY_FILE)).unwrap();
+
+        fs::remove_file(root.join(ID_FILE)).unwrap();
+        put_key_file(&root.join(KEY_FILE), &foreign);
+        let refused = VaultKey::open_or_create(&root).unwrap_err().to_string();
+        assert!(
+            refused.contains("none of the snapshots here opens with it"),
+            "{refused}"
+        );
+        assert!(!root.join(ID_FILE).exists(), "a wrong key gets no mark");
+        assert_eq!(fs::read(root.join(KEY_FILE)).unwrap(), foreign);
+
+        put_key_file(&root.join(KEY_FILE), &own);
+        put_key_file(&root.join(ID_FILE), &fs::read(other.join(ID_FILE)).unwrap());
+        let wrong_mark = VaultKey::open_or_create(&root).unwrap_err().to_string();
+        assert!(
+            wrong_mark.contains("snapshots here open with it")
+                && wrong_mark.contains("move it away"),
+            "{wrong_mark}"
+        );
+        fs::remove_file(root.join(ID_FILE)).unwrap();
+        let again = VaultKey::open_or_create(&root).unwrap();
+        assert_eq!(again.open(Purpose::History, &sealed).unwrap(), b"old");
+        assert_eq!(fs::read(root.join(ID_FILE)).unwrap(), mark);
     }
 
     #[test]

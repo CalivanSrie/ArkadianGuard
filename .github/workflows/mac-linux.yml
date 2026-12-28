@@ -62,6 +62,11 @@ jobs:
         run: |
           cargo test --locked -p arkguard-core --lib -- --ignored --exact agent_locked::tests::unix::plat_7_rules_that_root_locked_are_used_until_someone_else_could_change_them 2>&1 | tee "$RUNNER_TEMP/locked.log"
           grep -q "^test result: ok. 1 passed" "$RUNNER_TEMP/locked.log"
+      - name: A drive that ignores owners
+        if: always() && matrix.system == 'macos-latest'
+        run: |
+          cargo test --locked -p arkguard-winsec --lib -- --ignored --exact private::tests::plat_6_a_drive_that_ignores_owners_holds_no_key 2>&1 | tee "$RUNNER_TEMP/drive.log"
+          grep -q "^test result: ok. 1 passed" "$RUNNER_TEMP/drive.log"
       - name: Program and engine tests
         if: always()
         run: |
