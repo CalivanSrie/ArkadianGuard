@@ -452,7 +452,7 @@ impl Names {
 }
 
 #[cfg(feature = "disk")]
-fn starts_on_this_machine(abs: &Path) -> bool {
+pub(crate) fn starts_on_this_machine(abs: &Path) -> bool {
     match abs.components().next() {
         Some(Component::Prefix(p)) => {
             matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))

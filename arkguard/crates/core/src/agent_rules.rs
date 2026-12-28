@@ -108,6 +108,17 @@ fn glob_regex(glob: &str, target: RuleTarget) -> Result<Regex, String> {
 }
 
 fn glob_regex_case(glob: &str, target: RuleTarget, any_case: bool) -> Result<Regex, String> {
+    glob_regex_with(glob, target, any_case, "[^/]")
+}
+
+const ONE_LETTER_AND_ITS_MARKS: &str = r"[^/]\p{M}*";
+
+fn glob_regex_with(
+    glob: &str,
+    target: RuleTarget,
+    any_case: bool,
+    one_letter: &str,
+) -> Result<Regex, String> {
     let command = target == RuleTarget::Command;
     let mut body = String::new();
     let chars: Vec<char> = glob.chars().collect();
@@ -127,7 +138,7 @@ fn glob_regex_case(glob: &str, target: RuleTarget, any_case: bool) -> Result<Reg
                 i += 1;
             }
             '?' => {
-                body.push_str(if command { "." } else { "[^/]" });
+                body.push_str(if command { "." } else { one_letter });
                 i += 1;
             }
             c => {
@@ -501,8 +512,13 @@ fn names_the_same_on_macos(rule: &UserRule, ws: &Workspace, canonical: &str) -> 
 
 fn same_name(glob: &str, path: &str) -> bool {
     !(glob.is_ascii() && path.is_ascii())
-        && glob_regex(&same_name_key(glob), RuleTarget::Path)
-            .is_ok_and(|re| re.is_match(&same_name_key(path)))
+        && glob_regex_with(
+            &same_name_key(glob),
+            RuleTarget::Path,
+            true,
+            ONE_LETTER_AND_ITS_MARKS,
+        )
+        .is_ok_and(|re| re.is_match(&same_name_key(path)))
 }
 
 fn compared(ws: &Workspace, text: &str) -> String {
@@ -3726,14 +3742,20 @@ mod tests {
 
     #[test]
     fn plat_4_a_rule_covers_every_spelling_macos_takes_for_the_same_name() {
-        let text = "DENY stra\u{df}e/**\nDENY /work/app/\u{fb01}nal/**\nDENY priv\u{e9}/**\nALLOW fa\u{df}/**\n";
+        let text = "DENY stra\u{df}e/**\nDENY /work/app/\u{fb01}nal/**\nDENY priv\u{e9}/**\nALLOW fa\u{df}/**\nDENY caf?.txt\n";
         let mine = parse(text, RuleSource::User, false).unwrap();
         let mac = Workspace::macos("/work/app", "/Users/dev").unwrap();
         let linux = Workspace::linux("/work/app", "/home/dev").unwrap();
         let decide = |ws: &Workspace, action: &str, target: &str| {
             evaluate_layers(rules(), ws, &[&mine], action, target).decision
         };
-        for target in ["STRASSE/x", "stra\u{1e9e}e/x", "\u{17f}trasse/x", "FINAL/x"] {
+        for target in [
+            "STRASSE/x",
+            "stra\u{1e9e}e/x",
+            "\u{17f}trasse/x",
+            "FINAL/x",
+            "cafe\u{301}.txt",
+        ] {
             assert_eq!(
                 decide(&mac, "write_file", target),
                 Decision::Deny,

@@ -1734,7 +1734,14 @@ pub(crate) fn check_parents(
                 }
             }
             Err(err) if create_missing && err.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(|e| e.to_string())?;
+                match held.last() {
+                    Some(parent) if cfg!(unix) => {
+                        crate::paths::opened_inside(root, parent)?;
+                        arkguard_winsec::make_folder_in(parent, part.as_ref())
+                    }
+                    _ => fs::create_dir(&current),
+                }
+                .map_err(|e| e.to_string())?;
             }
             Err(err) => return Err(err.to_string()),
         }
@@ -1817,7 +1824,8 @@ pub(crate) fn verify_written(
     path: &SafePath,
     hash: &str,
 ) -> Result<(), String> {
-    let mut file = fs::File::open(path.to_fs_path(root)).map_err(|e| e.to_string())?;
+    let mut file = arkguard_winsec::open_without_following(&path.to_fs_path(root))
+        .map_err(|e| e.to_string())?;
     crate::paths::opened_inside(root, &file)?;
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| e.to_string())?;

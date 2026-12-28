@@ -681,6 +681,7 @@ fn percent_decoded(target: &str, decode: bool) -> String {
     target
 }
 
+pub(crate) const SPACE_IN_NAME: &str = "space that is part of the name";
 const BACKSLASH_NAME: &str = "backslash in a name";
 const DOT_OR_SPACE_END: &str = "name that ends with a dot or a space";
 
@@ -830,7 +831,7 @@ fn canonicalize_text(
         ambiguous = ambiguous.or(Some("drive-relative path"));
     }
     if keeps_space {
-        ambiguous = ambiguous.or(Some("space that is part of the name"));
+        ambiguous = ambiguous.or(Some(SPACE_IN_NAME));
     }
 
     let drive = target.len() >= 2
@@ -3093,14 +3094,36 @@ pub(crate) fn other_readings(word: &str) -> Vec<(&'static str, String)> {
 }
 
 fn zsh_program_place(action: &str) -> Option<String> {
-    whole_words(action)
-        .into_iter()
-        .map(|(_, word)| word)
-        .find(|word| {
-            word.strip_prefix('=')
-                .and_then(|name| name.chars().next())
-                .is_some_and(|c| !c.is_ascii_punctuation() || matches!(c, '_' | '.' | '/' | '$'))
-        })
+    let mut quote = None;
+    let mut starts = true;
+    let mut chars = action.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some(_) => {}
+            None if c == '\\' => {
+                chars.next();
+            }
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None => {
+                let named = chars.peek().is_some_and(|&(_, next)| {
+                    next.is_alphanumeric() || matches!(next, '_' | '.' | '/' | '$')
+                });
+                if starts && c == '=' && named {
+                    let word = &action[at..];
+                    let end = word.find(char::is_whitespace).unwrap_or(word.len());
+                    return Some(word[..end].to_owned());
+                }
+                starts = c.is_whitespace() || COMMAND_SEPARATORS.contains(c);
+                continue;
+            }
+        }
+        starts = false;
+    }
+    None
 }
 
 fn command_path_issue(rules: &RuleSet, ws: &Workspace, action: &str) -> Option<String> {
@@ -3927,7 +3950,15 @@ mod tests {
                 assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{cmd}: {v:?}");
                 assert!(v.reason.contains("in zsh"), "{cmd}: {v:?}");
             }
-            for cmd in ["echo a = b", "echo ===", "cargo test --jobs=2", "echo a==b"] {
+            for cmd in [
+                "echo a = b",
+                "echo ===",
+                "cargo test --jobs=2",
+                "echo a==b",
+                "rg '=true' src",
+                "rg \"= None\" src",
+                "rg \"a =b\" src",
+            ] {
                 let v = decide(&ws, cmd, ".");
                 assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
             }
@@ -3980,6 +4011,11 @@ mod tests {
                 "grep 'Cargo\\.toml' README.md",
                 "git log origin/main..",
                 "git diff origin/main...",
+                "cat 'docs://a '",
+                "rg x 'docs://a\\b'",
+                "cargo build --target-dir out./t",
+                "cat 'a\\d/new.rs'",
+                "cat file:///work/app/src/a.rs",
                 "echo \"see docs/readme.\"",
             ] {
                 let v = decide(&ws, cmd, ".");

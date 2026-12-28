@@ -386,7 +386,12 @@ fn drop_protected_lines(
                 let hit = match colon_name(line) {
                     Some((name, true)) => {
                         protected(name)
-                            || colons_in_names && numbered_prefixes(line).any(&protected)
+                            || colons_in_names
+                                && numbered_prefixes(line)
+                                    .chain(line_prefixes(line).filter(|p| {
+                                        p.get(name.len()..).is_some_and(|rest| rest.contains('/'))
+                                    }))
+                                    .any(&protected)
                     }
                     None if line.len() > MAX_NAME_SCAN => true,
                     found => {
@@ -905,14 +910,20 @@ mod tests {
     #[test]
     fn plat_4_off_windows_a_colon_and_a_number_can_be_part_of_a_name_in_grep_results() {
         let secret = |p: &str| p.ends_with(".env");
-        let hidden = "notes:1:b/.env:3:KEY=plain";
-        let response = json!({"mode": "content", "content": format!("src/a.rs:3:fn x\n{hidden}"), "numLines": 2});
-        let (out, removed) = drop_protected_lines(&response, secret, true).unwrap();
-        assert_eq!(
-            (removed, out["content"].as_str()),
-            (1, Some("src/a.rs:3:fn x"))
-        );
-        assert!(drop_protected_lines(&response, secret, false).is_none());
+        for hidden in [
+            "notes:1:b/.env:3:KEY=plain",
+            "notes:1:b/.env:KEY=plain",
+            "notes:1:b/.env:5",
+        ] {
+            let response = json!({"mode": "content", "content": format!("src/a.rs:3:fn x\n{hidden}"), "numLines": 2});
+            let (out, removed) = drop_protected_lines(&response, secret, true).unwrap();
+            assert_eq!(
+                (removed, out["content"].as_str()),
+                (1, Some("src/a.rs:3:fn x")),
+                "{hidden}"
+            );
+            assert!(drop_protected_lines(&response, secret, false).is_none());
+        }
         let plain = json!({"mode": "content", "content": "src/a.rs:3:let t = 10:20;\nsrc/a.rs:4:x:5:y", "numLines": 2});
         for colons_in_names in [true, false] {
             assert!(drop_protected_lines(&plain, secret, colons_in_names).is_none());

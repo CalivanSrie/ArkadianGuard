@@ -19,7 +19,7 @@ pub use authenticode::signer_of;
 pub use clipboard::{MAX_CLIPBOARD_TEXT_BYTES, PRIVATE_CLIPBOARD_FORMATS, copy_text_private};
 pub use dllsearch::limit_dll_search_to_system32;
 pub use eventlog::{event_read, event_write};
-pub use folder::{remove_in_folder, rename_in_folder, write_in_folder};
+pub use folder::{make_folder_in, remove_in_folder, rename_in_folder, write_in_folder};
 pub use fsmove::{alternate_streams, delete_open_file, final_path, rename_no_replace};
 pub use open::{open_ordinary, open_without_following};
 pub use pipe::{

@@ -1,7 +1,7 @@
 use crate::agent_policy::{
-    AgentVerdict, Decision, PathStyle, RuleSet, Workspace, argument_files, canonicalize,
-    directory_options, evaluate, git_add_targets, is_short_name, lone_letter_switches,
-    other_readings, short_option_tails, whole_words,
+    AgentVerdict, Decision, PathStyle, RuleSet, SPACE_IN_NAME, Workspace, argument_files,
+    canonicalize, directory_options, evaluate, git_add_targets, is_short_name,
+    lone_letter_switches, other_readings, short_option_tails, whole_words,
 };
 use crate::agent_rules::{UserRules, evaluate_layers};
 use crate::paths::{SpecialEntry, special_entry};
@@ -132,7 +132,7 @@ impl Seen {
                 kind: Kind::of(&meta),
                 special: special_entry(&meta),
             },
-            Err(e) if cannot_exist(&e) => Entry::Missing,
+            Err(e) if cannot_exist(&e, path) => Entry::Missing,
             Err(e) => Entry::Failed(e.to_string()),
         };
         self.entries.insert(path.to_owned(), found.clone());
@@ -140,16 +140,28 @@ impl Seen {
     }
 }
 
-pub(crate) fn cannot_exist(e: &io::Error) -> bool {
-    let by_system = if cfg!(windows) {
-        e.raw_os_error().is_some_and(|c| NO_SUCH_NAME.contains(&c))
-    } else {
-        matches!(
-            e.kind(),
-            io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
-        )
-    };
-    by_system || e.kind() == io::ErrorKind::NotFound
+pub(crate) fn cannot_exist(e: &io::Error, path: &Path) -> bool {
+    if e.kind() == io::ErrorKind::NotFound {
+        return true;
+    }
+    if cfg!(windows) {
+        return e.raw_os_error().is_some_and(|c| NO_SUCH_NAME.contains(&c));
+    }
+    match e.kind() {
+        io::ErrorKind::NotADirectory => true,
+        io::ErrorKind::InvalidFilename => holds_a_name_too_long_for_any_file(path),
+        _ => false,
+    }
+}
+
+fn holds_a_name_too_long_for_any_file(path: &Path) -> bool {
+    path.components()
+        .filter(|part| matches!(part, std::path::Component::Normal(_)))
+        .max_by_key(|part| part.as_os_str().len())
+        .is_some_and(|name| {
+            std::fs::symlink_metadata(Path::new("/").join(name))
+                .is_err_and(|e| e.kind() == io::ErrorKind::InvalidFilename)
+        })
 }
 
 fn names_of(count: Result<u32, arkguard_winsec::WinSecError>) -> Result<u32, String> {
@@ -635,10 +647,13 @@ impl DiskLookups {
 }
 
 fn path_key(path: &Path) -> String {
-    plain(path)
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+    let text = plain(path).replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(target_os = "macos") {
+        crate::agent_policy::same_name_key(text)
+    } else {
+        text.to_ascii_lowercase()
+    }
 }
 
 fn within(folder: &str, path: &str) -> bool {
@@ -10134,22 +10149,30 @@ fn place_on_disk(
             "the command names more places than can be looked at on disk ({MAX_DISK_PLACES} places or {MAX_DISK_BYTES} bytes)"
         ));
     }
+    if home_the_shell_uses_differs(ws, place) {
+        return Some(format!("{what} {OTHER_HOME}"));
+    }
     if let Some(why) = climbs_out_of_link(ws, place, seen) {
         return Some(format!("{what} {why}"));
     }
     let c = canonicalize(place, ws);
-    if ws.paths.is_unix() {
-        if let Some(why) = c.ambiguous
-            && let Some(issue) = unclear_on_disk(ws, place, seen)
-        {
-            return Some(format!("{what} is an ambiguous path ({why}) and {issue}"));
-        }
-        if let (true, Some(local)) = (c.is_url, &c.local) {
-            return disk_issue(rules, ws, layers, local, what, seen);
-        }
+    let keeps_a_space = c.ambiguous == Some(SPACE_IN_NAME);
+    let can_be_a_name = if ws.paths.is_unix() {
+        c.is_url || c.ambiguous.is_some() || is_file_address(place)
+    } else {
+        keeps_a_space
+    };
+    if can_be_a_name && let Some(issue) = exact_on_disk(ws, place, seen) {
+        let why = c.ambiguous.unwrap_or("an address that can be a name");
+        return Some(format!("{what} is an ambiguous path ({why}) and {issue}"));
     }
-    let short_name_only = c.ambiguous == Some("8.3 short name");
-    if c.is_url || (c.ambiguous.is_some() && !short_name_only) {
+    if ws.paths.is_unix()
+        && let (true, Some(local)) = (c.is_url, &c.local)
+    {
+        return disk_issue(rules, ws, layers, local, what, seen);
+    }
+    let read_on = keeps_a_space || c.ambiguous == Some("8.3 short name");
+    if c.is_url || (c.ambiguous.is_some() && !read_on) {
         return None;
     }
     for path in std::iter::once(&c.path).chain(c.as_written.as_ref()) {
@@ -10163,13 +10186,43 @@ fn place_on_disk(
     None
 }
 
-fn unclear_on_disk(ws: &Workspace, place: &str, seen: &mut Seen) -> Option<String> {
-    let exact = Path::new(&ws.root).join(place);
-    match seen.entry(&exact) {
-        Entry::Missing => None,
-        Entry::Found { .. } => Some("something with exactly this name is there".to_owned()),
-        Entry::Failed(e) => Some(format!("it could not be looked up ({e})")),
+const OTHER_HOME: &str = "starts with ~, and HOME names another folder than the user folder of this system, so where it leads is not certain";
+
+fn is_file_address(text: &str) -> bool {
+    text.trim()
+        .get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("file:"))
+}
+
+fn exact_on_disk(ws: &Workspace, place: &str, seen: &mut Seen) -> Option<String> {
+    let exact = native_of(ws, &ws.root)?.join(place);
+    let mut on_the_way = PathBuf::new();
+    for part in exact.components() {
+        on_the_way.push(part);
+        if !matches!(part, std::path::Component::Normal(_)) {
+            continue;
+        }
+        match seen.entry(&on_the_way) {
+            Entry::Missing => return None,
+            Entry::Failed(e) => return Some(format!("it could not be looked up ({e})")),
+            Entry::Found { special: None, .. } => {}
+            Entry::Found { .. } => {
+                return Some("it goes through a link with exactly this name".to_owned());
+            }
+        }
     }
+    Some("something with exactly this name is there".to_owned())
+}
+
+fn home_the_shell_uses_differs(ws: &Workspace, text: &str) -> bool {
+    let differs = |shell: std::ffi::OsString| {
+        std::fs::canonicalize(&shell).map_or(true, |real| real != Path::new(&ws.home))
+    };
+    cfg!(unix)
+        && text.trim_start().starts_with('~')
+        && std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .is_some_and(differs)
 }
 
 fn before_stream(text: &str) -> Option<&str> {
@@ -10298,10 +10351,19 @@ fn target_on_disk(
         }
         _ => v,
     };
-    if ws.paths.is_unix()
-        && v.decision < Decision::RequireApproval
-        && let Some(why) = climbs_out_of_link(ws, target, seen)
-    {
+    if !ws.paths.is_unix() || v.decision >= Decision::RequireApproval {
+        return v;
+    }
+    if is_file_address(target) {
+        return raise(
+            v,
+            "a tool that opens files takes a file: address for the name of a folder in the project",
+        );
+    }
+    if home_the_shell_uses_differs(ws, target) {
+        return raise(v, &format!("the path {OTHER_HOME}"));
+    }
+    if let Some(why) = climbs_out_of_link(ws, target, seen) {
         return raise(v, &format!("the path {why}"));
     }
     v
@@ -10597,6 +10659,29 @@ pub(crate) mod tests {
         junction(&root.join("escape"), &outside);
         let ws = here(&root);
         (dir, ws, root)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn io_2_a_link_whose_name_starts_with_a_space_is_followed_in_a_command() {
+        let (_dir, ws, root) = setup();
+        let outside = root.parent().unwrap().join("outside");
+        let decide = |command: &str| evaluate_on_disk(rules(), &ws, &[], command, ".");
+        for command in ["cat \" lnk/notes.txt\"", "cat \"my lnk/x.txt\u{a0}\""] {
+            let v = decide(command);
+            assert!(v.decision < Decision::RequireApproval, "{command}: {v:?}");
+        }
+        junction(&root.join(" lnk"), &outside);
+        junction(&root.join("my lnk"), &outside);
+        for command in [
+            "cat \" lnk/notes.txt\"",
+            "cat ' lnk/notes.txt'",
+            "cat \"my lnk/x.txt\u{a0}\"",
+            "cat \"my lnk/x.txt\t\"",
+        ] {
+            let v = decide(command);
+            assert!(v.decision >= Decision::RequireApproval, "{command}: {v:?}");
+        }
     }
 
     #[test]
@@ -11597,17 +11682,24 @@ pub(crate) mod tests {
                 ("a\\b", "cat 'a\\b'"),
                 ("docs:", "cat docs://notes.txt"),
                 ("https:", "cat https://notes.txt"),
-                ("nul", "echo x > nul"),
+                ("docs:/a ", "cat 'docs://a '"),
+                ("docs:/a\\b", "rg x 'docs://a\\b'"),
+                ("out.", "cargo build --target-dir out./t"),
+                ("a\\d", "cat 'a\\d/new.rs'"),
             ];
+            std::fs::create_dir(p.root.join("docs:")).unwrap();
             for (name, command) in commands {
-                if name != "nul" {
-                    let v = p.decide(command, ".");
-                    assert!(
-                        v.decision < Decision::RequireApproval,
-                        "{command} before the link: {v:?}"
-                    );
+                if name == "docs:" {
+                    std::fs::remove_dir(p.root.join("docs:")).unwrap();
+                } else if name == "docs:/a " {
+                    std::fs::create_dir(p.root.join("docs:")).unwrap();
                 }
-                let to = if name.ends_with(':') {
+                let v = p.decide(command, ".");
+                assert!(
+                    v.decision < Decision::RequireApproval,
+                    "{command} before the link: {v:?}"
+                );
+                let to = if name.ends_with([':', '.', 'd']) && name != "README." {
                     p.outside.clone()
                 } else {
                     p.outside.join("notes.txt")
@@ -11616,6 +11708,75 @@ pub(crate) mod tests {
                 let v = p.decide(command, ".");
                 assert!(v.decision >= Decision::RequireApproval, "{command}: {v:?}");
                 std::fs::remove_file(p.root.join(name)).unwrap();
+            }
+        }
+
+        #[test]
+        fn plat_5_a_file_address_can_be_a_folder_of_the_project() {
+            let p = project();
+            let plain = format!("file://{}/src/a.rs", p.root.display());
+            let command = format!("cat {plain}");
+            let v = p.decide(&command, ".");
+            assert!(v.decision < Decision::RequireApproval, "{v:?}");
+            for action in ["read_file", "write_file"] {
+                let v = p.decide(action, &plain);
+                assert_eq!(v.decision, Decision::RequireApproval, "{action}: {v:?}");
+            }
+            let hidden = p.root.join(&plain);
+            std::fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+            symlink(p.outside.join("notes.txt"), &hidden).unwrap();
+            let v = p.decide(&command, ".");
+            assert_eq!(v.decision, Decision::RequireApproval, "{v:?}");
+        }
+
+        #[test]
+        fn plat_5_a_link_too_deep_for_a_full_path_is_not_taken_for_a_missing_file() {
+            const MOST: usize = if cfg!(target_os = "macos") {
+                1024
+            } else {
+                4096
+            };
+            let p = project();
+            let mut folder = String::new();
+            while folder.len() + 260 < MOST {
+                folder.push_str(&"d".repeat(240));
+                folder.push('/');
+            }
+            folder.push_str(&"e".repeat(MOST - folder.len() - 10));
+            #[allow(
+                clippy::disallowed_types,
+                reason = "only a shell in the folder can make a path this long"
+            )]
+            let made = std::process::Command::new("sh")
+                .current_dir(&p.root)
+                .args([
+                    "-c",
+                    "mkdir -p \"$1\" && ln -s \"$2\" \"$1/lnk\"",
+                    "sh",
+                    &folder,
+                ])
+                .arg(p.outside.join("notes.txt"))
+                .status()
+                .unwrap();
+            assert!(made.success());
+            let word = format!("{folder}/lnk");
+            assert!(word.len() < MOST && p.root.join(&word).as_os_str().len() > MOST);
+            let v = p.decide(&format!("cat {word}"), ".");
+            assert_eq!(v.decision, Decision::RequireApproval);
+        }
+
+        #[test]
+        fn plat_5_a_tilde_asks_when_the_shell_uses_another_home() {
+            let p = project();
+            let home = p.root.join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(home.join("x"), "x").unwrap();
+            let root = p.root.to_str().unwrap();
+            let ws = Workspace::of_this_system(root, home.to_str().unwrap()).unwrap();
+            for (action, target) in [("read_file", "~/x"), ("cat ~/x", ".")] {
+                let v = evaluate_on_disk(rules(), &ws, &[], action, target);
+                assert_eq!(v.decision, Decision::RequireApproval, "{action}: {v:?}");
+                assert!(v.reason.contains(OTHER_HOME), "{action}: {v:?}");
             }
         }
 

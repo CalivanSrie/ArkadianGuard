@@ -26,6 +26,11 @@ pub fn rename_in_folder(folder: &File, from: &OsStr, to: &OsStr) -> io::Result<(
     imp::rename(folder, from, to)
 }
 
+pub fn make_folder_in(folder: &File, name: &OsStr) -> io::Result<()> {
+    one_name(name)?;
+    imp::make_folder(folder, name)
+}
+
 fn one_name(name: &OsStr) -> io::Result<()> {
     let bytes = name.as_encoded_bytes();
     if bytes.is_empty()
@@ -43,7 +48,9 @@ fn one_name(name: &OsStr) -> io::Result<()> {
 
 #[cfg(unix)]
 mod imp {
-    use rustix::fs::{AtFlags, Mode, OFlags, fchmod, openat, renameat, statat, unlinkat};
+    use rustix::fs::{
+        AtFlags, FileType, Mode, OFlags, fchmod, mkdirat, openat, renameat, statat, unlinkat,
+    };
     use std::ffi::OsStr;
     use std::fs::File;
     use std::io::{self, Write};
@@ -59,6 +66,7 @@ mod imp {
     ) -> io::Result<()> {
         let kept = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)
             .ok()
+            .filter(|old| FileType::from_raw_mode(old.st_mode).is_file())
             .map(|old| Mode::from_raw_mode(old.st_mode) & PERMISSIONS);
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -85,6 +93,10 @@ mod imp {
     pub(super) fn rename(folder: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
         Ok(renameat(folder, from, folder, to)?)
     }
+
+    pub(super) fn make_folder(folder: &File, name: &OsStr) -> io::Result<()> {
+        Ok(mkdirat(folder, name, PERMISSIONS)?)
+    }
 }
 
 #[cfg(not(unix))]
@@ -109,6 +121,10 @@ mod imp {
     }
 
     pub(super) fn rename(_: &File, _: &OsStr, _: &OsStr) -> io::Result<()> {
+        Err(unsupported())
+    }
+
+    pub(super) fn make_folder(_: &File, _: &OsStr) -> io::Result<()> {
         Err(unsupported())
     }
 }
@@ -148,8 +164,13 @@ mod tests {
             write_in_folder(&held, OsStr::new(name), temporary, b"new").unwrap();
             let there = base.join("moved").join(name);
             assert_eq!(std::fs::read(&there).unwrap(), b"new", "{name}");
-            assert!(!std::fs::symlink_metadata(&there).unwrap().is_symlink());
+            let meta = std::fs::symlink_metadata(&there).unwrap();
+            assert!(!meta.is_symlink(), "{name}");
+            assert_eq!(meta.permissions().mode() & 0o022, 0, "{name}");
         }
+        make_folder_in(&held, OsStr::new("sub")).unwrap();
+        assert!(base.join("moved/sub").is_dir());
+        std::fs::remove_dir(base.join("moved/sub")).unwrap();
         let mode = std::fs::metadata(base.join("moved/run.sh"))
             .unwrap()
             .permissions()
