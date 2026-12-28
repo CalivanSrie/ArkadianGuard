@@ -11913,6 +11913,272 @@ pub(crate) mod tests {
             }
         }
 
+        const MARK: &str = "ONLY-OUTSIDE";
+
+        const FOLDERS_OF_ONE_FILE: &[&str] = &[
+            "out",
+            "a b",
+            "it's",
+            "x,1",
+            "a=1",
+            "-out",
+            "#out",
+            "~out",
+            "out*",
+            "{a,b}",
+            "$v",
+            "n\u{e9}",
+            "back\\slash",
+            "tab\there",
+            "a&b",
+            "a;b",
+            "(p)",
+            "[o]",
+            "!x",
+            "=x",
+            "x@",
+            "%6f",
+            "new\nline",
+            " out",
+            "out ",
+            "out.",
+            "a:b",
+            "a|b",
+            "<o>",
+            "\"q\"",
+            "`t`",
+            "\u{e44}\u{e17}\u{e22}",
+        ];
+
+        const WAYS_TO_READ_IT: &[&str] = &[
+            "cat out/notes.txt",
+            "cat ./out/notes.txt",
+            "cat o\\ut/notes.txt",
+            "cat \"out\"/notes.txt",
+            "cat 'out/notes.txt'",
+            "cat \"o\"'u't/notes.txt",
+            "cat ou\"t/n\"otes.txt",
+            "cat $'out/notes.txt'",
+            "cat $'\\x6fut/notes.txt'",
+            "cat $'\\157ut/notes.txt'",
+            "cat $\"out/notes.txt\"",
+            "cat out//notes.txt",
+            "cat out/./notes.txt",
+            "cat src/../out/notes.txt",
+            "cat <out/notes.txt",
+            "cat < out/notes.txt",
+            "cat 0<out/notes.txt",
+            "<out/notes.txt cat",
+            "cat o?t/notes.txt",
+            "cat o*/notes.txt",
+            "cat [o]ut/notes.txt",
+            "cat {out,src}/notes.txt",
+            "cat o{u,}t/notes.txt",
+            "cat out/{notes,x}.txt",
+            "cat */notes.txt",
+            "cat out/not*",
+            "cat 'a b/notes.txt'",
+            "cat \"a b/notes.txt\"",
+            "cat a\\ b/notes.txt",
+            "cat a\" \"b/notes.txt",
+            "cat 'it'\\''s/notes.txt'",
+            "cat it\\'s/notes.txt",
+            "cat \"it's/notes.txt\"",
+            "cat x,1/notes.txt",
+            "cat a=1/notes.txt",
+            "cat -- -out/notes.txt",
+            "cat ./-out/notes.txt",
+            "cat '#out/notes.txt'",
+            "cat \\#out/notes.txt",
+            "cat ~out/notes.txt",
+            "cat '~out/notes.txt'",
+            "cat \\~out/notes.txt",
+            "cat 'out*/notes.txt'",
+            "cat out\\*/notes.txt",
+            "cat '{a,b}/notes.txt'",
+            "cat \\{a,b\\}/notes.txt",
+            "cat '$v/notes.txt'",
+            "cat \\$v/notes.txt",
+            "cat \"\\$v/notes.txt\"",
+            "cat n\u{e9}/notes.txt",
+            "cat 'back\\slash/notes.txt'",
+            "cat back\\\\slash/notes.txt",
+            "cat \"back\\slash/notes.txt\"",
+            "cat $'tab\\there/notes.txt'",
+            "cat 'tab\there/notes.txt'",
+            "cat tab\\\there/notes.txt",
+            "cat 'a&b/notes.txt'",
+            "cat a\\&b/notes.txt",
+            "cat 'a;b/notes.txt'",
+            "cat a\\;b/notes.txt",
+            "cat '(p)/notes.txt'",
+            "cat \\(p\\)/notes.txt",
+            "cat '[o]/notes.txt'",
+            "cat \\[o\\]/notes.txt",
+            "cat [o]/notes.txt",
+            "cat !x/notes.txt",
+            "cat '!x/notes.txt'",
+            "cat =x/notes.txt",
+            "cat '=x/notes.txt'",
+            "cat x@/notes.txt",
+            "cat %6f/notes.txt",
+            "cat $'new\\nline/notes.txt'",
+            "cat 'new\nline/notes.txt'",
+            "cat ' out/notes.txt'",
+            "cat \\ out/notes.txt",
+            "cat 'out /notes.txt'",
+            "cat out\\ /notes.txt",
+            "cat out./notes.txt",
+            "cat a:b/notes.txt",
+            "cat a\\|b/notes.txt",
+            "cat 'a|b/notes.txt'",
+            "cat '<o>/notes.txt'",
+            "cat \\<o\\>/notes.txt",
+            "cat '\"q\"/notes.txt'",
+            "cat \\\"q\\\"/notes.txt",
+            "cat '`t`/notes.txt'",
+            "cat \\`t\\`/notes.txt",
+            "cat \u{e44}\u{e17}\u{e22}/notes.txt",
+            "cat src/a.rs out/notes.txt",
+            "cat src/a.rs;cat out/notes.txt",
+            "cat src/a.rs&&cat out/notes.txt",
+            "cat src/a.rs\ncat out/notes.txt",
+            "false||cat out/notes.txt",
+            "cd out && cat notes.txt",
+            "cd out;cat notes.txt",
+            "(cd out; cat notes.txt)",
+            "{ cat out/notes.txt; }",
+            "cat ${x:-out}/notes.txt",
+            "x=out; cat $x/notes.txt",
+            "x=out;cat \"$x\"/notes.txt",
+            "cat `echo out`/notes.txt",
+            "cat $(echo out)/notes.txt",
+            "cat out\\\n/notes.txt",
+            "cat $PWD/out/notes.txt",
+            "cat \"$PWD\"/out/notes.txt",
+            "cat ~+/out/notes.txt",
+            "cat ../app/out/notes.txt",
+            "head -n1 out/notes.txt",
+            "head -n1 < out/notes.txt",
+            "head -1 out/notes.txt",
+            "tail -n1 out/notes.txt",
+            "grep -h . out/notes.txt",
+            "grep -rh ONLY out",
+            "grep -rh ONLY out/",
+            "sed -n p out/notes.txt",
+            "sort out/notes.txt",
+            "uniq out/notes.txt",
+            "cut -c1-40 out/notes.txt",
+            "cat -n out/notes.txt",
+            "cat out/notes.txt | head -1",
+            "cat out/notes.txt 2>&1",
+            "cat out/notes.txt # a remark",
+            "cat 'out'/'notes'.'txt'",
+            "cat ''out/notes.txt",
+            "cat \"\"out''/notes.txt",
+            "(cat out/notes.txt)",
+            "if true; then cat out/notes.txt; fi",
+            "for f in out/notes.txt; do cat $f; done",
+            "cat (out|src)/notes.txt",
+            "cat out/notes.txt(.)",
+            "cat out(@)/notes.txt",
+            "cat o[[:alpha:]]t/notes.txt",
+            "cat out/notes.<->txt",
+            "eval cat out/notes.txt",
+            "command cat out/notes.txt",
+            "\\cat out/notes.txt",
+            "'cat' out/notes.txt",
+            "c\\at out/notes.txt",
+            "/bin/cat out/notes.txt",
+            "env cat out/notes.txt",
+            "sh -c 'cat out/notes.txt'",
+            "sh -c \"cat out/notes.txt\"",
+            "nice cat out/notes.txt",
+            "xargs cat < src/list",
+            "cat out/notes.txt&",
+            "cat /dev/fd/3 3<out/notes.txt",
+            "exec 3<out/notes.txt; cat <&3",
+        ];
+
+        #[allow(
+            clippy::disallowed_types,
+            reason = "only a real shell tells what a command opens; it reads files of the test"
+        )]
+        fn shells_that_show_the_mark(root: &Path, command: &str) -> Vec<&'static str> {
+            let mut shown = Vec::new();
+            for shell in ["sh", "bash", "zsh", "dash"] {
+                let done = std::process::Command::new(shell)
+                    .args(["-c", command])
+                    .current_dir(root)
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", "/no-such-home/dev")
+                    .env("LC_ALL", "C")
+                    .stdin(std::process::Stdio::null())
+                    .output();
+                let Ok(done) = done else { continue };
+                if String::from_utf8_lossy(&done.stdout).contains(MARK) {
+                    shown.push(shell);
+                }
+            }
+            shown
+        }
+
+        fn what_real_shells_open_unasked(root: &Path, ws: &Workspace, mine: &str) -> Vec<String> {
+            let mine = parse(mine, RuleSource::User, false).unwrap();
+            let mut opened = 0;
+            let mut unasked = Vec::new();
+            for command in WAYS_TO_READ_IT {
+                let shells = shells_that_show_the_mark(root, command);
+                if shells.is_empty() {
+                    continue;
+                }
+                opened += 1;
+                let v = evaluate_on_disk(rules(), ws, &[&mine], command, ".");
+                if v.decision < Decision::RequireApproval {
+                    unasked.push(format!("{command:?} in {shells:?}: {}", v.reason));
+                }
+            }
+            assert!(opened > 100, "only {opened} commands opened the file");
+            unasked
+        }
+
+        #[test]
+        fn plat_5_whatever_a_real_shell_opens_through_a_link_to_outside_asks() {
+            let p = project();
+            std::fs::write(p.outside.join("notes.txt"), MARK).unwrap();
+            std::fs::write(p.root.join("src/list"), "out/notes.txt\n").unwrap();
+            for name in FOLDERS_OF_ONE_FILE {
+                symlink(&p.outside, p.root.join(name)).unwrap();
+            }
+            let unasked = what_real_shells_open_unasked(&p.root, &p.ws, "");
+            assert!(unasked.is_empty(), "{}", unasked.join("\n"));
+        }
+
+        #[test]
+        fn plat_5_whatever_a_real_shell_opens_under_a_deny_rule_asks() {
+            let p = project();
+            std::fs::write(p.root.join("src/list"), "out/notes.txt\n").unwrap();
+            std::fs::write(p.root.join("secrets/notes.txt"), MARK).unwrap();
+            for name in FOLDERS_OF_ONE_FILE {
+                symlink("secrets", p.root.join(name)).unwrap();
+            }
+            let unasked = what_real_shells_open_unasked(&p.root, &p.ws, "DENY secrets/**");
+            assert!(unasked.is_empty(), "{}", unasked.join("\n"));
+        }
+
+        #[test]
+        fn plat_5_whatever_a_real_shell_opens_by_a_name_under_a_deny_rule_asks() {
+            let p = project();
+            std::fs::write(p.root.join("src/list"), "out/notes.txt\n").unwrap();
+            for name in FOLDERS_OF_ONE_FILE {
+                std::fs::create_dir(p.root.join(name)).unwrap();
+                std::fs::write(p.root.join(name).join("notes.txt"), MARK).unwrap();
+            }
+            let unasked = what_real_shells_open_unasked(&p.root, &p.ws, "DENY **/notes.txt");
+            assert!(unasked.is_empty(), "{}", unasked.join("\n"));
+        }
+
         #[test]
         fn plat_5_a_link_that_leads_nowhere_asks_off_windows() {
             let p = project();

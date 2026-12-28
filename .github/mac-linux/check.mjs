@@ -22,6 +22,6 @@ const problems = [
 if (passed.size < 700) problems.push(`only ${passed.size} tests passed`);
 if (counted !== failed.size) problems.push(`${counted} failures were counted but ${failed.size} were named`);
 if (/^error: could not compile/m.test(text)) problems.push('something did not compile');
-console.log(`${passed.size} passed, ${failed.size} need Windows, ${results.length} test programs ran`);
+console.log(`${passed.size} passed, ${failed.size} failed, ${known.size} are known to need Windows, ${results.length} test programs ran`);
 for (const problem of problems) console.log(problem);
 process.exit(problems.length > 0 ? 1 : 0);

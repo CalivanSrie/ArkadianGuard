@@ -434,6 +434,22 @@ fn key_before(head: &str) -> Option<&str> {
     (2..=MAX_KEY_CHARS).contains(&key.len()).then_some(key)
 }
 
+fn names_a_setting(key: &str) -> bool {
+    key.chars().any(|c| c.is_ascii_uppercase()) && !key.chars().any(|c| c.is_ascii_lowercase())
+}
+
+pub(crate) fn setting_values(text: &str) -> Vec<Found> {
+    let mut found = key_values(text, false);
+    found.retain(|f| {
+        let head = text[..f.start]
+            .trim_end_matches(['"', '\''])
+            .trim_end()
+            .trim_end_matches([':', '=']);
+        key_before(head).is_some_and(names_a_setting)
+    });
+    found
+}
+
 pub fn key_values(text: &str, loose: bool) -> Vec<Found> {
     let mut found = Vec::new();
     let mut resume = 0;
@@ -472,8 +488,7 @@ pub fn key_values(text: &str, loose: bool) -> Vec<Found> {
                 .filter(|&(_, c)| c == q)
                 .map(|(at, _)| &after[..at])
         });
-        let setting =
-            k.chars().any(|c| c.is_ascii_uppercase()) && !k.chars().any(|c| c.is_ascii_lowercase());
+        let setting = names_a_setting(k);
         if chars < 6
             && let Some(whole) = closed
             && whole.chars().count() >= 6

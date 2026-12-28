@@ -86,6 +86,7 @@ pub mod process_plan;
 pub mod project_git;
 #[cfg(feature = "disk")]
 pub mod project_search;
+mod readings;
 #[cfg(feature = "disk")]
 pub mod recent;
 #[cfg(feature = "disk")]

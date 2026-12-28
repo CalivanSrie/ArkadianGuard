@@ -311,8 +311,115 @@ impl SecretRules {
     }
 
     pub fn scan_level(&self, text: &str, level: Tier, off: &HashSet<String>) -> TextScan {
+        let mut first = self.scan_as_written(text, level, off, &[]);
+        if first.truncated {
+            return first;
+        }
+        let Some(found) = self.found_in_other_readings(text, level, off) else {
+            first.truncated = true;
+            return first;
+        };
+        let own = own_placeholders(text, |rule| self.placeholder_category(rule));
+        let mut more = Vec::new();
+        for new in found {
+            let known = first
+                .findings
+                .iter()
+                .any(|f| f.start <= new.start && new.end <= f.end);
+            let over_own = own.iter().any(|o| o.start < new.end && new.start < o.end);
+            if !known && !over_own {
+                merge_finding(text, &mut more, new);
+            }
+        }
+        if more.is_empty() {
+            return first;
+        }
+        let mut scan = self.scan_as_written(text, level, off, &more);
+        let index = LineIndex::new(text);
+        for mut finding in more.into_iter().chain(first.findings) {
+            (finding.line, finding.column) = index.locate(text, finding.start);
+            merge_finding(text, &mut scan.findings, finding);
+        }
+        scan.truncated |= scan.findings.len() > MAX_FINDINGS_PER_TEXT;
+        sort_findings(&mut scan.findings);
+        scan
+    }
+
+    fn found_in_other_readings(
+        &self,
+        text: &str,
+        level: Tier,
+        off: &HashSet<String>,
+    ) -> Option<Vec<ContentFinding>> {
+        let mut more = Vec::new();
+        let plain = crate::readings::without_unseen_parts(text);
+        let seen = plain.as_ref().map_or(text, |r| &r.text);
+        let joined = crate::readings::with_cut_lines_joined(seen);
+        for (reading, over) in [(joined.as_ref(), plain.as_ref()), (plain.as_ref(), None)] {
+            let Some(reading) = reading else { continue };
+            let there = self.scan_as_written(&reading.text, level, off, &[]);
+            if there.truncated {
+                return None;
+            }
+            more.extend(there.findings.into_iter().map(|mut f| {
+                (f.start, f.end) = reading.range_in_text(f.start, f.end);
+                if let Some(over) = over {
+                    (f.start, f.end) = over.range_in_text(f.start, f.end);
+                }
+                f
+            }));
+        }
+        if let Some(reading) = crate::readings::with_escapes_as_spaces(text) {
+            let mut own = own_placeholders(&reading.text, |rule| self.placeholder_category(rule));
+            let view = BlankedText::new(&reading.text, &mut own);
+            let there = view.text.as_ref();
+            let mut add = |rule_id: &str, severity: Severity, keep_prefix: usize, s, e| {
+                if s >= e || view.holds_blank(s, e) {
+                    return;
+                }
+                let first = view.place_in_text(s);
+                let (start, end) = reading.range_in_text(first, first + (e - s));
+                more.push(ContentFinding {
+                    rule_id: rule_id.to_owned(),
+                    category: Category::Secret,
+                    severity,
+                    line: 0,
+                    column: 0,
+                    start,
+                    end,
+                    masked: Masked::of(&there[s..e], keep_prefix),
+                });
+            };
+            for rule in self
+                .contents
+                .iter()
+                .filter(|r| r.category == Category::Secret && r.tier <= level)
+            {
+                for (s, e) in rule.valid_places(there) {
+                    add(&rule.id, rule.severity, rule.keep_prefix, s, e);
+                }
+            }
+            for f in crate::labels::setting_values(there) {
+                add(f.rule, Severity::Medium, 0, f.start, f.end);
+            }
+        }
+        Some(more)
+    }
+
+    fn scan_as_written(
+        &self,
+        text: &str,
+        level: Tier,
+        off: &HashSet<String>,
+        known: &[ContentFinding],
+    ) -> TextScan {
         let index = LineIndex::new(text);
         let mut hidden = own_placeholders(text, |rule| self.placeholder_category(rule));
+        hidden.extend(
+            known
+                .iter()
+                .map(|f| Hidden::new(f.start, f.end, &f.rule_id, f.category)),
+        );
         let mut findings = Vec::new();
         let mut truncated = true;
         for _ in 0..rounds_for(text.len()) {
@@ -329,7 +436,7 @@ impl SecretRules {
                     .map(|f| Hidden::new(f.start, f.end, &f.rule_id, f.category)),
             );
         }
-        findings.sort_by(|a, b| (a.start, &a.rule_id).cmp(&(b.start, &b.rule_id)));
+        sort_findings(&mut findings);
         TextScan {
             findings,
             truncated,
@@ -518,21 +625,67 @@ impl SecretRules {
     }
 
     pub fn secret_rule_ids(&self, text: &str) -> Vec<String> {
+        let plain = crate::readings::without_unseen_parts(text);
+        let seen = plain.as_ref().map_or(text, |r| &r.text);
+        let joined = crate::readings::with_cut_lines_joined(seen);
+        let spaced = crate::readings::with_escapes_as_spaces(text);
+        let whole = || {
+            std::iter::once(text)
+                .chain(plain.iter().map(|r| r.text.as_str()))
+                .chain(joined.iter().map(|r| r.text.as_str()))
+        };
+        let texts = || whole().chain(spaced.iter().map(|r| r.text.as_str()));
         let mut ids: Vec<String> = self
             .contents
             .iter()
             .filter(|rule| {
                 rule.category == Category::Secret
                     && rule.tier == Tier::Strict
-                    && rule.finds_in(text)
+                    && texts().any(|text| rule.finds_in(text))
             })
             .map(|rule| rule.id.clone())
             .collect();
-        if !crate::labels::key_values(text, false).is_empty() {
+        let named = whole().any(|text| !crate::labels::key_values(text, false).is_empty());
+        let set = || {
+            spaced
+                .as_ref()
+                .is_some_and(|r| !crate::labels::setting_values(&r.text).is_empty())
+        };
+        if named || set() {
             ids.push(crate::labels::KEY_VALUE_RULE.to_owned());
         }
         ids
     }
+}
+
+fn sort_findings(findings: &mut [ContentFinding]) {
+    findings.sort_by(|a, b| (a.start, &a.rule_id).cmp(&(b.start, &b.rule_id)));
+}
+
+fn merge_finding(text: &str, findings: &mut Vec<ContentFinding>, mut new: ContentFinding) {
+    if findings
+        .iter()
+        .any(|f| f.start <= new.start && new.end <= f.end)
+    {
+        return;
+    }
+    let (start, end) = (new.start, new.end);
+    findings.retain(|f| {
+        let apart = f.end <= new.start || new.end <= f.start;
+        if !apart {
+            new.start = new.start.min(f.start);
+            new.end = new.end.max(f.end);
+            if f.severity > new.severity {
+                (new.rule_id, new.severity) = (f.rule_id.clone(), f.severity);
+                new.category = f.category;
+            }
+        }
+        apart
+    });
+    if (new.start, new.end) != (start, end) {
+        new.masked = Masked::of(text.get(new.start..new.end).unwrap_or_default(), 0);
+    }
+    findings.push(new);
 }
 
 #[derive(Clone, Copy)]
@@ -1128,6 +1281,267 @@ mod tests {
                 !rule_ids(negative).iter().any(|r| r == id),
                 "{id} must not match in {negative:?}"
             );
+        }
+    }
+
+    #[test]
+    fn red_2_a_token_is_found_beside_colours_escapes_and_letters_of_any_language() {
+        let tail = |n: usize| "ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..n].to_owned();
+        let tokens = [
+            format!("ghp_{}", tail(36)),
+            format!("github_pat_{}", tail(40)),
+            format!("glpat-{}", tail(20)),
+            format!("xoxb-{}", tail(30)),
+            "AKIAARKGUARDFAKE0001".to_owned(),
+        ];
+        let around = [
+            ("\u{1b}[32m", "\u{1b}[0m"),
+            ("\u{1b}[1;38;5;186m", "\u{1b}[m"),
+            ("\u{1b}[01;31m\u{1b}[K", "\u{1b}[m\u{1b}[K"),
+            ("a\\n", "\\nb"),
+            ("a\\t", "\\tb"),
+            ("\\x22", "\\x22"),
+            ("\\u0022", "\\u0022"),
+            ("\\033[32m", "\\033[0m"),
+            ("\\e[32m", "\\e[0m"),
+            ("\\u001b[32m", "\\u001b[39m"),
+            ("token%3D", "%26x"),
+            ("%22", "%22"),
+            (
+                "\u{e23}\u{e2b}\u{e31}\u{e2a}",
+                "\u{e04}\u{e23}\u{e31}\u{e1a}",
+            ),
+            ("\u{e17}\u{e35}\u{e48}", "\u{e17}\u{e35}\u{e48}"),
+            ("\u{5bc6}\u{94a5}", "\u{3002}"),
+            ("my_", ""),
+            ("x", ""),
+            ("x", "_old"),
+        ];
+        for token in &tokens {
+            for (before, after) in around {
+                for level in [Tier::Strict, Tier::Data, Tier::Loose, Tier::Report] {
+                    let text = format!("one\n  {before}{token}{after}\ntwo\n");
+                    let scan = rules().scan_level(&text, level, &HashSet::new());
+                    let hidden = scan
+                        .findings
+                        .iter()
+                        .any(|f| text[f.start..f.end].contains(token.as_str()) && f.line == 2);
+                    assert!(hidden, "{level:?} {text:?} {:?}", scan.findings);
+                    let ids = rules().secret_rule_ids(&text);
+                    assert!(!ids.is_empty(), "{text:?}");
+                }
+            }
+            let split = format!("a \u{1b}[31m{}\u{1b}[0m{} b", &token[..6], &token[6..]);
+            let scan = rules().scan_text(&split);
+            assert_eq!(scan.findings.len(), 1, "{split:?}");
+            let f = &scan.findings[0];
+            assert!(split[f.start..f.end].ends_with(&token[6..]), "{split:?}");
+            assert!(split[f.start..f.end].starts_with(&token[..6]), "{split:?}");
+        }
+        let coloured = "\u{1b}[34mpassword\u{1b}[0m=\u{1b}[32mhunter2x9\u{1b}[0m";
+        let scan = rules().scan_prose(coloured);
+        assert!(
+            scan.findings
+                .iter()
+                .any(|f| coloured[f.start..f.end].contains("hunter2x9")),
+            "{:?}",
+            scan.findings
+        );
+    }
+
+    #[test]
+    fn red_2_a_token_with_unseen_characters_inside_is_found() {
+        let tail = |n: usize| "ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..n].to_owned();
+        let tokens = [
+            format!("ghp_{}", tail(36)),
+            format!("glpat-{}", tail(20)),
+            "AKIAARKGUARDFAKE0001".to_owned(),
+        ];
+        for token in &tokens {
+            let every = |before: &str, after: &str| -> String {
+                token
+                    .chars()
+                    .map(|c| format!("{before}{c}{after}"))
+                    .collect()
+            };
+            let mut cases = vec![
+                every("", "\0"),
+                every("\0", ""),
+                every("_\u{8}", ""),
+                token.chars().map(|c| format!("{c}\u{8}{c}")).collect(),
+            ];
+            for mark in [
+                "\u{200b}",
+                "\u{ad}",
+                "\u{2060}",
+                "\u{feff}",
+                "\u{200e}",
+                "\u{202c}",
+                "\\u200b",
+                "\\u00AD",
+                "\\uFEFF",
+                "\\u001b[0m\\u001b[1m",
+                "\\x1b[0m",
+            ] {
+                for at in [3, token.len() / 2] {
+                    cases.push(format!("{}{mark}{}", &token[..at], &token[at..]));
+                }
+            }
+            for made in cases {
+                for level in [Tier::Strict, Tier::Data, Tier::Loose, Tier::Report] {
+                    let text = format!("one\nx {made} y\ntwo\n");
+                    let scan = rules().scan_level(&text, level, &HashSet::new());
+                    let from = 6 + made.len() / 10;
+                    let to = 6 + made.len() - made.len() / 10;
+                    let hidden = scan
+                        .findings
+                        .iter()
+                        .any(|f| f.start <= from && to <= f.end && f.line == 2);
+                    assert!(hidden, "{level:?} {text:?} {:?}", scan.findings);
+                    assert!(!rules().secret_rule_ids(&text).is_empty(), "{text:?}");
+                }
+            }
+        }
+    }
+
+    fn as_powershell_lists_it(name: &str, value: &str, width: usize) -> String {
+        let room = width - name.len() - 3;
+        let letters: Vec<char> = value.chars().collect();
+        let mut out = format!("\r\nid{} : 7\r\n", " ".repeat(name.len() - 2));
+        for (i, part) in letters.chunks(room).enumerate() {
+            let head = if i == 0 {
+                format!("{name} : ")
+            } else {
+                " ".repeat(name.len() + 3)
+            };
+            out.push_str(&head);
+            out.extend(part);
+            out.push_str("\r\n");
+        }
+        out + &format!("last{} : ok\r\n", " ".repeat(name.len() - 4))
+    }
+
+    #[test]
+    fn red_2_a_token_that_powershell_cuts_into_lines_is_hidden() {
+        let token = format!(
+            "ghp_{}",
+            &"ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..36]
+        );
+        let jwt = format!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.{}.{}",
+            "eyJBUktHVUFSREZBS0U".repeat(12),
+            "ARKGUARDFAKEsig0".repeat(3)
+        );
+        let mut cases = Vec::new();
+        for width in [79, 119] {
+            for before in width - 60..width - 12 {
+                let value = format!("{} {token}, then more", "w".repeat(before - 1));
+                cases.push((
+                    as_powershell_lists_it("detail", &value, width),
+                    token.clone(),
+                ));
+            }
+            for name in ["header", "access_token"] {
+                cases.push((as_powershell_lists_it(name, &jwt, width), jwt.clone()));
+                let coloured = as_powershell_lists_it(name, &jwt, width).replace(
+                    &format!("{name} : "),
+                    &format!("\u{1b}[32;1m{name} : \u{1b}[0m"),
+                );
+                cases.push((coloured, jwt.clone()));
+            }
+        }
+        cases.push((
+            format!(
+                "    + CategoryInfo          : NotSpecified: (:) [], RuntimeException\r\n    + FullyQualifiedErrorId : could not reach the server with a long word https://user:{} \r\n   {}@github.example.com/x\r\n \r\n",
+                &token[..2],
+                &token[2..]
+            ),
+            token.clone(),
+        ));
+        for (text, secret) in &cases {
+            for level in [Tier::Strict, Tier::Data, Tier::Loose, Tier::Report] {
+                let scan = rules().scan_level(text, level, &HashSet::new());
+                let mut left = text.clone();
+                for f in scan.findings.iter().rev() {
+                    left.replace_range(f.start..f.end, "#");
+                }
+                let left: String = left.split_whitespace().collect();
+                let tail = &secret[secret.len() - 12..];
+                assert!(!left.contains(tail), "{level:?} {text} {left}");
+                assert!(left.contains("last:ok") || left.contains("+Cat"), "{left}");
+            }
+        }
+    }
+
+    #[test]
+    fn red_2_aligned_lines_that_were_not_cut_are_read_as_written() {
+        let token = format!(
+            "ghp_{}",
+            &"ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..36]
+        );
+        for text in [
+            format!("GITHUB_TOKEN : {token} of the bot\n               next\n"),
+            format!("GITHUB_TOKEN : {token}\nnext\n"),
+            format!("GITHUB_TOKEN : {token}\n                 next\n"),
+            format!("a : {token}\n  b\n"),
+            "--password-file : read the password from a file with this name\n                  and never print it\n".to_owned(),
+            "    let first: String = make_the_first_one_of_them(alpha,\n               beta);\n".to_owned(),
+        ] {
+            for level in [Tier::Strict, Tier::Loose] {
+                let plain = rules().scan_as_written(&text, level, &HashSet::new(), &[]);
+                let scan = rules().scan_level(&text, level, &HashSet::new());
+                let places = |s: &TextScan| -> Vec<(usize, usize)> {
+                    s.findings.iter().map(|f| (f.start, f.end)).collect()
+                };
+                assert_eq!(places(&scan), places(&plain), "{level:?} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn red_2_a_setting_after_a_written_line_break_is_hidden_in_code_too() {
+        for text in [
+            "{\"log\": \"start\\nDB_PASSWORD=Hunter2x9Qz\\nend\"}",
+            "{\"log\": \"start\\tAPI_TOKEN=Hunter2x9Qz\\r\\nend\"}",
+            "{\"log\": \"\\u001b[32mexport DB_PASSWORD=Hunter2x9Qz\\u001b[0m\"}",
+            "x\\u0022DB_PASSWORD=Hunter2x9Qz\\u0022",
+        ] {
+            for level in [Tier::Strict, Tier::Data, Tier::Loose] {
+                let scan = rules().scan_level(text, level, &HashSet::new());
+                let at = text.find("Hunter2x9Qz").unwrap();
+                let hidden = scan
+                    .findings
+                    .iter()
+                    .any(|f| f.start <= at && at + "Hunter2x9Qz".len() <= f.end);
+                assert!(hidden, "{level:?} {text} {scan:?}");
+            }
+        }
+        for text in [
+            "println!(\"\\nTOKEN={}\", token);",
+            "print(\"usage:\\nAPI_KEY=<your key> tool\\n\")",
+            "\"\\n  password: string;\\n  token: String,\"",
+            "let s = \"a\\nSECRET=$SECRET\";",
+        ] {
+            let scan = rules().scan_text(text);
+            assert!(scan.findings.is_empty(), "{text} {scan:?}");
+        }
+    }
+
+    #[test]
+    fn red_2_ordinary_text_with_escapes_and_other_languages_is_left_alone() {
+        for text in [
+            "C:\\new\\temp\\app\\npm_modules\\x",
+            "let s = \"a\\nb\\tc\";",
+            "https://example.com/?q=%E0%B8%81%20abc",
+            "\u{e44}\u{e1f}\u{e25}\u{e4c}abc123\u{e44}\u{e14}\u{e49}",
+            "\u{1b}[32mok\u{1b}[0m 12 passed",
+            "EURASIAN market",
+            "npm_config_registry=https://registry.npmjs.org",
+        ] {
+            for level in [Tier::Strict, Tier::Data, Tier::Loose] {
+                let scan = rules().scan_level(text, level, &HashSet::new());
+                assert!(scan.findings.is_empty(), "{level:?} {text:?} {scan:?}");
+            }
         }
     }
 
