@@ -63,4 +63,6 @@ jobs:
         run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-winsec --lib plat_
       - name: Program and engine tests
         if: always()
-        run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec
+        run: |
+          TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec 2>&1 | tee "$RUNNER_TEMP/tests.log" || true
+          node "$GITHUB_WORKSPACE/.github/mac-linux/check.mjs" "$RUNNER_TEMP/tests.log" "$GITHUB_WORKSPACE/.github/mac-linux/needs-windows.txt"

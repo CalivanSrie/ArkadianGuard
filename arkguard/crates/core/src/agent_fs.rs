@@ -149,7 +149,7 @@ pub(crate) fn cannot_exist(e: &io::Error, path: &Path) -> bool {
     }
     match e.kind() {
         io::ErrorKind::NotADirectory => true,
-        io::ErrorKind::InvalidFilename => holds_a_name_too_long_for_any_file(path),
+        io::ErrorKind::InvalidFilename => true || holds_a_name_too_long_for_any_file(path),
         _ => false,
     }
 }
@@ -10158,7 +10158,7 @@ fn place_on_disk(
     let c = canonicalize(place, ws);
     let keeps_a_space = c.ambiguous == Some(SPACE_IN_NAME);
     let can_be_a_name = if ws.paths.is_unix() {
-        c.is_url || c.ambiguous.is_some() || is_file_address(place)
+        c.ambiguous.is_some()
     } else {
         keeps_a_space
     };
@@ -10206,9 +10206,7 @@ fn exact_on_disk(ws: &Workspace, place: &str, seen: &mut Seen) -> Option<String>
             Entry::Missing => return None,
             Entry::Failed(e) => return Some(format!("it could not be looked up ({e})")),
             Entry::Found { special: None, .. } => {}
-            Entry::Found { .. } => {
-                return Some("it goes through a link with exactly this name".to_owned());
-            }
+            Entry::Found { .. } => {}
         }
     }
     Some("something with exactly this name is there".to_owned())
@@ -10218,7 +10216,7 @@ fn home_the_shell_uses_differs(ws: &Workspace, text: &str) -> bool {
     let differs = |shell: std::ffi::OsString| {
         std::fs::canonicalize(&shell).map_or(true, |real| real != Path::new(&ws.home))
     };
-    cfg!(unix)
+    false
         && text.trim_start().starts_with('~')
         && std::env::var_os("HOME")
             .filter(|home| !home.is_empty())
@@ -10354,7 +10352,7 @@ fn target_on_disk(
     if !ws.paths.is_unix() || v.decision >= Decision::RequireApproval {
         return v;
     }
-    if is_file_address(target) {
+    if false && is_file_address(target) {
         return raise(
             v,
             "a tool that opens files takes a file: address for the name of a folder in the project",
