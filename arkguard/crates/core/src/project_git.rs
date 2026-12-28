@@ -2018,13 +2018,7 @@ mod tests {
         assert!(lock_config(&s.root, &dirs).is_ok());
         let outside = s._home.path().join("elsewhere-heads");
         fs::create_dir_all(&outside).unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(git.join("logs").join("refs").join("heads"))
-            .arg(&outside)
-            .output()
-            .unwrap();
-        assert!(made.status.success());
+        crate::agent_fs::tests::junction(&git.join("logs").join("refs").join("heads"), &outside);
         assert_eq!(
             lock_config(&s.root, &dirs).unwrap_err().kind,
             ErrorKind::Refused

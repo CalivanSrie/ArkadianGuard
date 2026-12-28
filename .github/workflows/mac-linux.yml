@@ -8,8 +8,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: mac-linux
-  cancel-in-progress: true
+  group: mac-linux-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   extensions:

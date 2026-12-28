@@ -1800,13 +1800,7 @@ mod tests {
         let q = Quota::new(20, 10);
         let outside = tempfile::tempdir().unwrap();
         write(outside.path(), "x.txt", "outside");
-        let status = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(f.ws.path().join("escape"))
-            .arg(outside.path())
-            .output()
-            .unwrap();
-        assert!(status.status.success(), "mklink /J failed");
+        crate::agent_fs::tests::junction(&f.ws.path().join("escape"), outside.path());
         assert!(matches!(
             take(&f, "escape/x.txt", &q),
             Taken::NotKept {

@@ -23,12 +23,9 @@ agent_fs::tests::io_2_quoted_words_option_values_and_bash_drive_readings_are_loo
 agent_fs::tests::io_2_separators_spaces_and_folders_as_the_shells_read_them
 agent_fs::tests::io_2_the_gitignore_reading_skips_only_what_is_sure
 agent_fs::tests::io_2_whole_words_and_numbered_clusters_are_looked_at_on_disk
-agent_vault::tests::vlt_2_a_path_through_a_junction_is_not_kept_or_restored
 appdirs::tests::log_6_same_folder_under_two_spellings
 appdirs::tests::names_follow_design_3_4
 diag::tests::dat_5_diag_lists_webview_folders_including_legacy
-ops::tests::io_2_recent_open_rechecks_the_path_every_time
 paths::tests::io_2_fs_relative_uses_same_rules
-project_git::tests::git_1_a_link_anywhere_inside_the_git_folder_is_refused
 project_git::tests::git_1_settings_stay_locked_while_git_runs
 snapshot::tests::sbx_3_case_only_rename_is_restored_never_deleted linux

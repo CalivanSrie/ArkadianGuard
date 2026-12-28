@@ -1853,6 +1853,7 @@ pub(crate) fn delete_workspace_file(root: &WorkspaceRoot, path: &SafePath) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_fs::tests::junction;
     use std::path::Path;
 
     struct Fixture {
@@ -2474,22 +2475,13 @@ mod tests {
         assert!(m.unusable_blobs(&f.store, [&a_path]).is_empty());
     }
 
-    #[cfg(windows)]
     #[test]
     fn sbx_3_delete_never_follows_a_junction_in_the_middle() {
         let f = fixture();
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("lib.rs"), "outside").unwrap();
         fs::remove_dir_all(f.ws.path().join("src")).unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(f.ws.path().join("src"))
-            .arg(outside.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        junction(&f.ws.path().join("src"), outside.path());
         let err =
             delete_workspace_file(&f.root, &SafePath::parse("src/lib.rs").unwrap()).unwrap_err();
         assert!(err.contains("is not a real folder"), "{err}");
@@ -2497,9 +2489,39 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn unreadable_while_held(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    struct Closed(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Closed {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn unreadable_while_held(path: &Path) -> Closed {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            fs::read(path).is_err(),
+            "run this test as an ordinary user, not as root"
+        );
+        Closed(path.to_owned())
+    }
+
     #[test]
     fn sbx_9_unreadable_manifest_is_never_treated_as_broken() {
-        use std::os::windows::fs::OpenOptionsExt;
         let f = fixture();
         let limits = SnapshotLimits::default();
         snap(&f);
@@ -2518,11 +2540,7 @@ mod tests {
         f.store
             .put_blob(b"orphan content", &sha256_hex(b"orphan content"))
             .unwrap();
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(f.store.manifest_path(&b.id))
-            .unwrap();
+        let held = unreadable_while_held(&f.store.manifest_path(&b.id));
         let states: Vec<IncompleteState> = f
             .store
             .incomplete()
@@ -2784,7 +2802,6 @@ mod tests {
         assert!(!out2.exists());
     }
 
-    #[cfg(windows)]
     #[test]
     fn sbx_8_export_never_writes_through_a_junction() {
         let f = fixture();
@@ -2807,15 +2824,7 @@ mod tests {
             )
             .unwrap();
         fs::create_dir(&out).unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(out.join("files"))
-            .arg(elsewhere.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        junction(&out.join("files"), elsewhere.path());
         let outcome = f.store.write_export(ready);
         assert_eq!(outcome.written, 0);
         assert!(
@@ -2922,7 +2931,6 @@ mod tests {
         assert!(!journal_exists(&f.dirs, &f.root));
     }
 
-    #[cfg(windows)]
     #[test]
     fn sbx_9_failed_rollback_leaves_a_journal_and_only_recovery_is_allowed() {
         let f = fixture();
@@ -2941,15 +2949,7 @@ mod tests {
             .unwrap();
         let outside = tempfile::tempdir().unwrap();
         fs::remove_dir_all(f.ws.path().join("src")).unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(f.ws.path().join("src"))
-            .arg(outside.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        junction(&f.ws.path().join("src"), outside.path());
         let plan = f
             .store
             .plan_restore(&f.root, rules(), &first.id, &limits)
@@ -3046,22 +3046,13 @@ mod tests {
         assert!(f.store.incomplete().unwrap().is_empty());
     }
 
-    #[cfg(windows)]
     #[test]
     fn io_2_restore_does_not_write_through_junction() {
         let f = fixture();
         let item = snap(&f);
         let outside = tempfile::tempdir().unwrap();
         fs::remove_dir_all(f.ws.path().join("src")).unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(f.ws.path().join("src"))
-            .arg(outside.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        junction(&f.ws.path().join("src"), outside.path());
         let limits = SnapshotLimits::default();
         let plan = f
             .store
@@ -3159,7 +3150,7 @@ mod tests {
         assert!(!f.ws.path().join("Missing.txt").exists());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn sbx_3_case_match_never_follows_a_junction_with_another_letter_case() {
         let f = fixture();
@@ -3172,15 +3163,7 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         write(f.ws.path(), &bystander, "unrelated");
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(f.ws.path().join("data.txt"))
-            .arg(outside.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        junction(&f.ws.path().join("data.txt"), outside.path());
         let result = super::match_name_case(&f.root, &SafePath::parse("Data.txt").unwrap());
         assert!(result.is_err(), "{result:?}");
         assert!(names(f.ws.path()).contains(&"data.txt".to_owned()));
@@ -3190,7 +3173,9 @@ mod tests {
             fs::read_to_string(f.ws.path().join(&bystander)).unwrap(),
             "unrelated"
         );
-        fs::remove_dir(f.ws.path().join("data.txt")).unwrap();
+        if cfg!(windows) {
+            fs::remove_dir(f.ws.path().join("data.txt")).unwrap();
+        }
     }
 
     #[test]
