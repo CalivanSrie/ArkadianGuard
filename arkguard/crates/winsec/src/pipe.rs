@@ -315,6 +315,12 @@ mod imp {
     use crate::WinSecError;
     use std::fs::File;
 
+    #[cfg(unix)]
+    pub fn user_sid() -> Result<String, WinSecError> {
+        Ok(format!("uid-{}", rustix::process::geteuid().as_raw()))
+    }
+
+    #[cfg(not(unix))]
     pub fn user_sid() -> Result<String, WinSecError> {
         Err(WinSecError::Unsupported)
     }

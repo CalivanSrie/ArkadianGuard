@@ -115,6 +115,11 @@ fn looks_like_code(value: &str) -> bool {
 const MAX_KEY_CHARS: usize = 80;
 const MAX_VALUE_CHARS: usize = 256;
 const MAX_VALUE_CUTS: usize = 16;
+const MAX_QUOTED_BYTES: usize = 4096;
+
+fn is_gap_in_a_line(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\n' | '\r')
+}
 
 fn ends_value(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';')
@@ -287,7 +292,8 @@ pub(crate) fn value_typed_on(
 ) -> Option<usize> {
     let run = &rest[..rest.find(ends_value).unwrap_or(rest.len())];
     let typed_on = if after_a_secret {
-        !run.is_empty() && !is_harmless_tail(run, before, place)
+        let shown = crate::readings::after_colours(run);
+        !shown.is_empty() && !is_harmless_tail(shown, before, place)
     } else {
         run.starts_with(|c: char| c.is_ascii_alphanumeric())
             && run.chars().any(|c| c.is_ascii_digit())
@@ -434,6 +440,22 @@ fn key_before(head: &str) -> Option<&str> {
     (2..=MAX_KEY_CHARS).contains(&key.len()).then_some(key)
 }
 
+fn names_a_setting(key: &str) -> bool {
+    key.chars().any(|c| c.is_ascii_uppercase()) && !key.chars().any(|c| c.is_ascii_lowercase())
+}
+
+pub(crate) fn setting_values(text: &str) -> Vec<Found> {
+    let mut found = key_values(text, false);
+    found.retain(|f| {
+        let head = text[..f.start]
+            .trim_end_matches(['"', '\''])
+            .trim_end()
+            .trim_end_matches([':', '=']);
+        key_before(head).is_some_and(names_a_setting)
+    });
+    found
+}
+
 pub fn key_values(text: &str, loose: bool) -> Vec<Found> {
     let mut found = Vec::new();
     let mut resume = 0;
@@ -472,8 +494,7 @@ pub fn key_values(text: &str, loose: bool) -> Vec<Found> {
                 .filter(|&(_, c)| c == q)
                 .map(|(at, _)| &after[..at])
         });
-        let setting =
-            k.chars().any(|c| c.is_ascii_uppercase()) && !k.chars().any(|c| c.is_ascii_lowercase());
+        let setting = names_a_setting(k);
         if chars < 6
             && let Some(whole) = closed
             && whole.chars().count() >= 6
@@ -603,7 +624,72 @@ fn is_call_or_index(value: &str) -> bool {
         || re(&R, || r"^[A-Za-z_][\w.:]*[(\[].*[)\]][?!;]*$".to_owned()).is_match(value)
 }
 
-fn alone_on_its_line(text: &str, key_start: usize, end: usize) -> bool {
+fn closing_quote(line: &str, quote: char) -> Option<usize> {
+    let find = |escapes: &[char]| {
+        let mut at = 0;
+        while let Some(c) = line[at..].chars().next() {
+            let rest = &line[at..];
+            let next = at + c.len_utf8();
+            if c == '\'' && quote == '\'' && rest.starts_with(r"'\''") {
+                at += r"'\''".len();
+            } else if c == '\'' && quote == '\'' && rest.starts_with("''") {
+                at += "''".len();
+            } else if escapes.contains(&c) {
+                at = next + line[next..].chars().next().map_or(0, char::len_utf8);
+            } else if c == quote {
+                return Some(at);
+            } else {
+                at = next;
+            }
+        }
+        None
+    };
+    match quote {
+        '\'' => find(&['\\']).or_else(|| find(&[])),
+        _ => find(&['\\', '`']).or_else(|| find(&['\\'])),
+    }
+}
+
+fn closing_escaped_quote(line: &str, quote: char) -> Option<usize> {
+    let mut slashes = 0;
+    for (at, c) in line.char_indices() {
+        if c == quote && slashes <= 1 {
+            return Some(at - slashes);
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    None
+}
+
+pub(crate) fn end_of_quoted(text: &str, start: usize, end: usize, sure: bool) -> usize {
+    let mut before = text[..start].chars().rev();
+    let Some(quote) = before.next().filter(|c| matches!(c, '"' | '\'')) else {
+        return end;
+    };
+    let near = &text[start..];
+    let near = &near[..near.floor_char_boundary(MAX_QUOTED_BYTES)];
+    let line = near.split(['\n', '\r']).next().unwrap_or_default();
+    let close = if before.next() == Some('\\') {
+        closing_escaped_quote(line, quote)
+    } else {
+        closing_quote(line, quote)
+    };
+    let Some(close) = close.map(|at| start + at) else {
+        return end;
+    };
+    if close <= end {
+        return end;
+    }
+    let one_word = !text[end..close].contains(char::is_whitespace);
+    let digits = text[start..close].bytes().any(|b| b.is_ascii_digit());
+    if one_word || (sure && digits) {
+        close
+    } else {
+        end
+    }
+}
+
+fn starts_its_line(text: &str, key_start: usize) -> bool {
     let is_gap = |c: char| matches!(c, ' ' | '\t' | '*' | '`' | '"' | '\'' | '\u{FEFF}');
     let head = text[..key_start].trim_end_matches(is_gap);
     let head = ["export", "set", "-", "+", "#", ";", "//"]
@@ -611,9 +697,35 @@ fn alone_on_its_line(text: &str, key_start: usize, end: usize) -> bool {
         .find_map(|word| head.strip_suffix(word))
         .unwrap_or(head)
         .trim_end_matches([' ', '\t']);
+    head.is_empty() || head.ends_with('\n')
+}
+
+fn only_word_of_the_line(value: &str) -> usize {
+    let line = value.lines().next().unwrap_or_default();
+    let word = line.split_whitespace().next().unwrap_or_default();
+    let Some(rest) = line.strip_prefix(word).map(str::trim_start) else {
+        return 0;
+    };
+    if rest.is_empty() || rest.starts_with(['#', ';']) {
+        word.trim_end_matches([',', ';', '`']).len()
+    } else {
+        0
+    }
+}
+
+fn is_a_passphrase(value: &str) -> bool {
+    value.split_whitespace().count() <= 4
+        && value.split_whitespace().any(|word| {
+            word.len() >= 6
+                && word.bytes().any(|b| b.is_ascii_digit())
+                && word.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+}
+
+fn alone_on_its_line(text: &str, key_start: usize, end: usize) -> bool {
     let tail = text[end..].trim_start_matches(['`', '*', ';', '\r']);
     let spaced = tail.trim_start_matches([' ', '\t', '\r']);
-    (head.is_empty() || head.ends_with('\n'))
+    starts_its_line(text, key_start)
         && (spaced.is_empty()
             || spaced.starts_with('\n')
             || (spaced.len() < tail.len() && spaced.starts_with(['#', ';'])))
@@ -644,7 +756,9 @@ fn is_literal(found: &DataValue<'_>) -> bool {
         || is_call_or_index(value)
         || crate::secrets::looks_like_placeholder(value)
         || (!found.equals && !found.quoted && value.starts_with(['&', '*']))
-        || value.chars().any(char::is_whitespace)
+        || (!found.quoted && value.contains(['<', '>']))
+        || (value.contains(char::is_whitespace)
+            && !(password && found.quoted && is_a_passphrase(value)))
     {
         return false;
     }
@@ -687,7 +801,7 @@ pub fn data_values(text: &str) -> Vec<Found> {
         if head.ends_with(['=', '!', '<', '>', ':']) {
             continue;
         }
-        let head = head.trim_end_matches([' ', '\t']);
+        let head = head.trim_end_matches(is_gap_in_a_line);
         let bare = head.trim_end_matches(['"', '\'', '*', '`', '\\']);
         if bare.ends_with('\n') {
             continue;
@@ -701,7 +815,7 @@ pub fn data_values(text: &str) -> Vec<Found> {
         let (key, key_start) = match thai {
             Some(name) => ("password", bare.len() - name.len()),
             None => match key_before(bare) {
-                Some(key) => (key, bare.len() - key.len()),
+                Some(key) => (key, bare.trim_end().len() - key.len()),
                 None => continue,
             },
         };
@@ -712,9 +826,9 @@ pub fn data_values(text: &str) -> Vec<Found> {
             continue;
         }
         let value = rest
-            .trim_start_matches([' ', '\t'])
+            .trim_start_matches(is_gap_in_a_line)
             .trim_start_matches("**")
-            .trim_start_matches([' ', '\t']);
+            .trim_start_matches(is_gap_in_a_line);
         let unescaped = value
             .strip_prefix('\\')
             .filter(|v| v.starts_with(['"', '\'']));
@@ -776,6 +890,12 @@ pub fn data_values(text: &str) -> Vec<Found> {
         if end != short {
             candidates.insert(0, end);
         }
+        if wrapper.is_none() && !json && starts_its_line(text, key_start) {
+            let word = only_word_of_the_line(value);
+            if word > end && !value[end..word].contains(['=', ':']) {
+                candidates.insert(0, word);
+            }
+        }
         for end in candidates {
             let mut value = &value[..end];
             if json && wrapper.is_none() {
@@ -797,7 +917,9 @@ pub fn data_values(text: &str) -> Vec<Found> {
                     end,
                     rule: KEY_VALUE_RULE,
                 });
-                resume = end;
+                let may_hold_a_name =
+                    value.contains(|c: char| c.is_whitespace() || matches!(c, '=' | ':'));
+                resume = if may_hold_a_name { start } else { end };
                 break;
             }
         }
@@ -1208,8 +1330,21 @@ pub fn labeled_lines(text: &str, claimed: &[(usize, usize)]) -> Vec<Found> {
                 if !word.chars().any(|c| c.is_ascii_digit()) && label_kind(word).is_some() {
                     continue;
                 }
-                let masked =
-                    has_tag(word) || claimed.iter().any(|&(s, e)| s < at + word.len() && at < e);
+                let word_end = at + word.len();
+                let masked = has_tag(word) || claimed.iter().any(|&(s, e)| s < word_end && at < e);
+                let crossed = claimed
+                    .iter()
+                    .filter(|&&(s, e)| s < at && at < e && e < word_end)
+                    .map(|&(_, e)| e)
+                    .max()
+                    .filter(|&e| text[e..word_end].contains(char::is_alphanumeric));
+                if let Some(start) = crossed {
+                    found.push(Found {
+                        start,
+                        end: word_end,
+                        rule: LABEL_RULE,
+                    });
+                }
                 let value = value_in(word, st.kind, st.explicit, st.thai);
                 let ends_in_thai_words = !masked && value.is_some_and(|v| v.len() < word.len());
                 if masked || value.is_some() {

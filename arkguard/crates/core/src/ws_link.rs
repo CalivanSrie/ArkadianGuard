@@ -119,6 +119,14 @@ pub(crate) fn resolve(env: &Env, root: WorkspaceRoot) -> Result<WorkspaceRoot, O
     }
 }
 
+fn same_folder_text(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
 pub fn remember_origin(env: &Env, root: &WorkspaceRoot) -> Vec<String> {
     let path = origin_file(env, root.id());
     let shown = root.display();
@@ -129,7 +137,7 @@ pub fn remember_origin(env: &Env, root: &WorkspaceRoot) -> Vec<String> {
         .filter(|o| o.id == root.id());
     if old
         .as_ref()
-        .is_some_and(|o| o.path.eq_ignore_ascii_case(&shown))
+        .is_some_and(|o| same_folder_text(&o.path, &shown))
     {
         return Vec::new();
     }
@@ -138,7 +146,7 @@ pub fn remember_origin(env: &Env, root: &WorkspaceRoot) -> Vec<String> {
         .into_iter()
         .flat_map(|o| std::iter::once(o.path).chain(o.earlier))
     {
-        if !p.eq_ignore_ascii_case(&shown) && !earlier.iter().any(|e| e.eq_ignore_ascii_case(&p)) {
+        if !same_folder_text(&p, &shown) && !earlier.iter().any(|e| same_folder_text(e, &p)) {
             earlier.push(p);
         }
     }
@@ -298,9 +306,7 @@ fn shared_with(env: &Env, root: &WorkspaceRoot) -> Option<String> {
             .chain(origin_paths(env, root.id()))
             .chain(recorded)
             .find(|p| {
-                path_id_of(p) == root.id()
-                    && !p.eq_ignore_ascii_case(&here)
-                    && Path::new(p).is_dir()
+                path_id_of(p) == root.id() && !same_folder_text(p, &here) && Path::new(p).is_dir()
             });
         if old.is_some() {
             return old;
@@ -430,7 +436,7 @@ pub fn search(env: &Env, root: &WorkspaceRoot) -> HistorySearch {
         .into_iter()
         .flatten()
         .chain(origin_paths(env, &id))
-        .filter(|p| !p.eq_ignore_ascii_case(&here))
+        .filter(|p| !same_folder_text(p, &here))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();

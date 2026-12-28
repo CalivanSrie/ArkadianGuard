@@ -2,11 +2,18 @@ mod accent;
 mod acl;
 mod authenticode;
 mod clipboard;
+mod desktop;
+mod detached;
 mod dllsearch;
 mod eventlog;
+mod folder;
 mod fsmove;
+#[cfg(all(windows, any(test, feature = "hidden-desktop")))]
+pub mod hidden;
 pub mod job;
+mod open;
 mod pipe;
+mod reader;
 
 pub use accent::{argb_to_rgb, system_accent};
 pub use acl::{
@@ -15,12 +22,17 @@ pub use acl::{
 };
 pub use authenticode::signer_of;
 pub use clipboard::{MAX_CLIPBOARD_TEXT_BYTES, PRIVATE_CLIPBOARD_FORMATS, copy_text_private};
+pub use desktop::{OnlyOne, claim_only_one, desktop_is_visible, is_claimed};
+pub use detached::{Detached, start_detached};
 pub use dllsearch::limit_dll_search_to_system32;
 pub use eventlog::{event_read, event_write};
+pub use folder::{make_folder_in, remove_in_folder, rename_in_folder, write_in_folder};
 pub use fsmove::{alternate_streams, delete_open_file, final_path, rename_no_replace};
+pub use open::{open_ordinary, open_without_following};
 pub use pipe::{
     PipeServer, bytes_waiting as pipe_bytes_waiting, connect as pipe_connect, pipe_name, user_sid,
 };
+pub use reader::{ReaderAnswer, ReaderPage, show_reader};
 
 use std::fmt;
 

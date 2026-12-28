@@ -1,3 +1,4 @@
+use crate::agent_policy::PathStyle;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -45,6 +46,8 @@ pub struct AppDirs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppDirsError {
     MissingEnv { name: &'static str },
+    NoUserFolder { detail: String },
+    NotPrivate { folder: String, detail: String },
 }
 
 impl fmt::Display for AppDirsError {
@@ -54,6 +57,18 @@ impl fmt::Display for AppDirsError {
                 write!(
                     f,
                     "environment variable {name} not found — set the data location with {HOME_ENV}"
+                )
+            }
+            AppDirsError::NoUserFolder { detail } => {
+                write!(
+                    f,
+                    "cannot find your user folder ({detail}) — set the data location with {HOME_ENV}"
+                )
+            }
+            AppDirsError::NotPrivate { folder, detail } => {
+                write!(
+                    f,
+                    "the data folder {folder} cannot be closed to other users ({detail}) — nothing is stored in it until it can"
                 )
             }
         }
@@ -86,6 +101,16 @@ impl AppDirs {
                 });
             return Ok(dirs);
         }
+        if cfg!(unix) {
+            let home =
+                arkguard_winsec::profile_folder().map_err(|e| AppDirsError::NoUserFolder {
+                    detail: e.to_string(),
+                })?;
+            return Ok(AppDirs::under(&data_folder(
+                &home,
+                PathStyle::of_this_system(),
+            )));
+        }
         let roaming = std::env::var_os("APPDATA")
             .filter(|v| !v.is_empty())
             .ok_or(AppDirsError::MissingEnv { name: "APPDATA" })?;
@@ -107,6 +132,22 @@ impl AppDirs {
         })
     }
 
+    pub fn close_to_others(&self) -> Result<(), AppDirsError> {
+        let Some(base) = self.vault.parent() else {
+            return Ok(());
+        };
+        if !cfg!(unix) || self.overridden {
+            return Ok(());
+        }
+        std::fs::create_dir_all(base)
+            .map_err(|e| e.to_string())
+            .and_then(|()| arkguard_winsec::restrict_to_owner(base).map_err(|e| e.to_string()))
+            .map_err(|detail| AppDirsError::NotPrivate {
+                folder: display_path(base),
+                detail,
+            })
+    }
+
     pub fn under(home: &Path) -> Self {
         AppDirs {
             config: home.join("config"),
@@ -121,12 +162,36 @@ impl AppDirs {
     }
 }
 
+fn data_folder(home: &Path, paths: PathStyle) -> PathBuf {
+    let shared: &[&str] = match paths {
+        PathStyle::MacOs => &["Library", "Application Support"],
+        PathStyle::Linux | PathStyle::Windows | PathStyle::WebDemo => &[".local", "share"],
+    };
+    let mut folder = home.to_path_buf();
+    folder.extend(shared);
+    folder.join(APP_DIR)
+}
+
 pub fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
+    if cfg!(unix) {
+        let home = arkguard_winsec::profile_folder().unwrap_or_default();
+        return under_tilde(path, &home).unwrap_or(text);
+    }
     match std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
         Some(home) => replace_home(&text, &home.to_string_lossy()),
         None => text,
     }
+}
+
+fn under_tilde(path: &Path, home: &Path) -> Option<String> {
+    home.parent()?;
+    let rest = path.strip_prefix(home).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        "~".to_owned()
+    } else {
+        format!("~/{}", rest.display())
+    })
 }
 
 fn replace_home(text: &str, home: &str) -> String {
@@ -192,6 +257,73 @@ mod tests {
         assert_eq!(replace_home(r"D:\work", home), r"D:\work");
         assert_eq!(replace_home(r"C:\U", home), r"C:\U");
         assert_eq!(replace_home(r"C:\x", ""), r"C:\x");
+    }
+
+    #[test]
+    fn plat_4_the_agent_may_not_touch_the_data_folder_of_any_system() {
+        use crate::agent_policy::{Decision, RuleSet, Workspace, evaluate};
+        let rules = RuleSet::builtin().unwrap();
+        for (home, ws) in [
+            ("/home/dev", Workspace::linux("/home/dev/app", "/home/dev")),
+            (
+                "/Users/dev",
+                Workspace::macos("/Users/dev/app", "/Users/dev"),
+            ),
+        ] {
+            let ws = ws.unwrap();
+            let base = data_folder(Path::new(home), ws.paths);
+            let dirs = AppDirs::under(&base);
+            for folder in [
+                &dirs.config,
+                &dirs.vault,
+                &dirs.state,
+                &dirs.cache,
+                &dirs.temp,
+                &dirs.logs,
+            ] {
+                let target = format!("{}/x", folder.display()).replace('\\', "/");
+                assert!(target.starts_with(&format!("{home}/")), "{target}");
+                for action in ["read_file", "write_file"] {
+                    let v = evaluate(rules, &ws, action, &target);
+                    assert_eq!(
+                        (v.decision, v.rule_id.as_str()),
+                        (Decision::Deny, "RULE-SELF-DATA-BLOCK"),
+                        "{target}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_the_user_folder_is_shown_as_a_tilde_off_windows() {
+        let shown = |path: &str, home: &str| {
+            under_tilde(Path::new(path), Path::new(home)).map(|t| t.replace('\\', "/"))
+        };
+        assert_eq!(shown("/home/dev/a/b", "/home/dev").unwrap(), "~/a/b");
+        assert_eq!(shown("/home/dev", "/home/dev").unwrap(), "~");
+        assert_eq!(shown("/home/device/a", "/home/dev"), None);
+        assert_eq!(shown("/srv/a", "/"), None);
+        assert_eq!(shown("/srv/a", ""), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_5_the_data_folder_is_closed_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let base = data_folder(home.path(), PathStyle::of_this_system());
+        let mut dirs = AppDirs::under(&base);
+        dirs.close_to_others().unwrap();
+        let mode = |folder: &Path| std::fs::metadata(folder).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&base), 0o700);
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dirs.close_to_others().unwrap();
+        assert_eq!(mode(&base), 0o700);
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dirs.overridden = true;
+        dirs.close_to_others().unwrap();
+        assert_eq!(mode(&base), 0o755);
     }
 
     #[test]

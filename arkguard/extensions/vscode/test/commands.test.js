@@ -270,6 +270,99 @@ for (const [label, answer] of [
   });
 }
 
+const READ_TERMS = "Read and accept";
+const SETUP_DONE = { terms: "done-now", terms_version: "Version 3", project: null, next: "go back", warnings: [] };
+
+async function soon(met) {
+  for (let i = 0; i < 250 && !met(); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(met(), "it did not happen in time");
+}
+
+test("vsc_5 a click opens the program's own window with the terms, and the extension accepts nothing itself", async (t) => {
+  const s = h.setup({ plan: [{ when: ["setup"], json: SETUP_DONE }, h.TERMS] });
+  t.after(s.cleanup);
+  s.control.answers.error.push(READ_TERMS);
+  await s.run("arkguard.checkSinceSnapshot");
+  const [asked] = s.control.calls.error;
+  assert.deepEqual(asked.rest, [READ_TERMS]);
+  assert.match(asked.message, /Or choose "Read and accept" here: the program then shows the terms in its own window, and only you can accept them there\./);
+  await soon(() => s.control.calls.info.length > 0);
+  assert.match(s.control.calls.info[0].message, /terms are accepted\. Now run your command again/);
+  assert.deepEqual(s.records().map((r) => r.argv), [
+    ["snapshot", "list", "--workspace", s.workspace, "--json"],
+    ["setup", "--json"],
+  ]);
+  assert.ok(s.control.output().includes("In a PowerShell window: "), "the command for the user's own terminal stays");
+});
+
+test("vsc_5 without a click no window is asked for, and an older program's refusal offers none", async (t) => {
+  for (const [answer, offered] of [
+    [h.TERMS, [READ_TERMS]],
+    [h.OLD_TERMS, []],
+  ]) {
+    const s = h.setup({ plan: [answer] });
+    t.after(s.cleanup);
+    await s.run("arkguard.checkSinceSnapshot");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(s.control.calls.error[0].rest, offered);
+    assert.equal(/Read and accept/.test(s.control.calls.error[0].message), offered.length > 0);
+    assert.equal(s.records().length, 1);
+  }
+});
+
+test("vsc_5 terms left unaccepted in the window can be opened again, and the command stays at hand", async (t) => {
+  const declined = { exit: 77, json: { error: { kind: "terms", message: "the Terms of Use were not accepted, so no acceptance was recorded" } } };
+  const s = h.setup({ plan: [{ when: ["setup"], ...declined }, h.TERMS] });
+  t.after(s.cleanup);
+  s.control.answers.error.push(READ_TERMS);
+  s.control.answers.inputBox.push("");
+  await s.run("arkguard.createSnapshot");
+  await soon(() => s.control.calls.warning.length > 0);
+  const [again] = s.control.calls.warning;
+  assert.match(again.message, /terms are not accepted yet, so its commands do not run\. The command to read and accept them in your own terminal/);
+  assert.deepEqual(again.rest, [READ_TERMS]);
+  assert.match(s.control.output(), /The terms are not accepted: the Terms of Use were not accepted, so no acceptance was recorded/);
+  assert.equal(s.control.calls.info.length, 0);
+});
+
+test("vsc_5 a program without the window says so and gives the command", async (t) => {
+  const s = h.setup({ plan: [{ when: ["setup"], exit: 64, stderr: "unknown command \"setup\"\n" }, h.TERMS] });
+  t.after(s.cleanup);
+  s.control.answers.error.push(READ_TERMS);
+  await s.run("arkguard.checkSinceSnapshot");
+  await soon(() => s.control.calls.warning.length > 0);
+  assert.match(s.control.calls.warning[0].message, /too old to show them in a window/);
+  assert.deepEqual(s.control.calls.warning[0].rest, []);
+  assert.match(s.control.output(), /older than the extension and has no window for the terms/);
+  assert.equal(s.control.output().match(/In a PowerShell window: /g).length, 2);
+});
+
+test("vsc_5 an answer of setup that is not the expected one is an error, not an acceptance", async (t) => {
+  for (const bad of [{ json: { terms: "yes" } }, { json: {} }, { exit: 77, json: { error: { kind: "refused", message: "the window is already open" } } }]) {
+    const s = h.setup({ plan: [{ when: ["setup"], ...bad }, h.TERMS] });
+    t.after(s.cleanup);
+    s.control.answers.error.push(READ_TERMS);
+    await s.run("arkguard.checkSinceSnapshot");
+    await soon(() => s.control.calls.error.length > 1);
+    assert.match(s.control.calls.error[1].message, /Read and accept the terms failed/);
+    assert.equal(s.control.calls.info.length, 0);
+  }
+});
+
+test("vsc_5 while the window with the terms is open another command waits for it", async (t) => {
+  const s = h.setup({ plan: [{ when: ["setup"], sleepMs: 600, json: SETUP_DONE }, h.TERMS] });
+  t.after(s.cleanup);
+  s.control.answers.error.push(READ_TERMS);
+  await s.run("arkguard.checkSinceSnapshot");
+  await soon(() => s.records().length > 1);
+  await s.run("arkguard.checkSinceSnapshot");
+  assert.match(s.control.calls.warning[0].message, /already running a command/);
+  await soon(() => s.control.calls.info.length > 0);
+  assert.equal(s.records().length, 2);
+});
+
 test("vsc_5 another refusal shows the program's own message", async (t) => {
   const s = h.setup({ plan: [{ exit: 77, json: { error: { kind: "refused", message: "this workspace is shared" } } }] });
   t.after(s.cleanup);
@@ -376,7 +469,8 @@ test("vsc_3 the program gets only the environment it needs", async (t) => {
     assert.ok(!keys.includes(fold(key)), `the program got ${key}`);
   }
   const { CHILD_ENV_KEYS, WINDOWS_ADDED_ENV_KEYS, childEnv } = require("../src/cli");
-  const allowed = [...CHILD_ENV_KEYS, ...(windows ? WINDOWS_ADDED_ENV_KEYS : [])].map(fold);
+  const addedByTheSystem = { win32: WINDOWS_ADDED_ENV_KEYS, darwin: ["__CF_USER_TEXT_ENCODING"] }[process.platform] ?? [];
+  const allowed = [...CHILD_ENV_KEYS, ...addedByTheSystem].map(fold);
   assert.ok(keys.every((k) => allowed.includes(k)), record.envKeys.join(","));
   if (windows) {
     assert.equal(record.pathValue, childEnv().PATH);
@@ -1198,6 +1292,72 @@ test("vsc_16 the count in the message is the count under the heading of the same
   assert.ok(s.control.output().includes(`What was not checked this time (${counted}):\n    the walk was incomplete\n    .env: `), s.control.output());
   assert.match(s.control.output(), /What is never checked \(2\):\n {4}syntax of files without an extension, \.txt was not checked: this version checks only JSON and TOML\n/);
   assert.doesNotMatch(message, /0 reasons|reasons in/);
+});
+
+const COLLAPSED = 60;
+const countsNamed = (text) => (text.match(/not checked this time: \d+|\d+ parts? (?:was|were) not checked this time/gi) ?? []).length;
+
+async function checkedWith(t, color, { unread = [], confirmed = false, files = 1 } = {}) {
+  const body = h.checkBody(color);
+  body.report.findings = [];
+  body.report.scope = { not_checked: [...unread, "code logic cannot be checked — a person must review"] };
+  body.report.change_set.files = files;
+  if (color === "green") {
+    body.report.verdict.reasons = [];
+  }
+  if (confirmed) {
+    body.report.verdict.reasons = [{ ...scopeReason("critical-file", "package.json", "yellow"), message: "critical file (dependency-manifest) · the user confirmed this file — still review the diff" }];
+    body.report.verdict.summary = "Review 1 issue(s) before use";
+  }
+  if (files === 0) {
+    body.report.verdict.reasons = [{ color: "yellow", source: "change-set", check: null, rule_id: null, path: null, line: null, message: "nothing changed to check", adjusted_from: null, event: null }];
+  }
+  const s = checkSetup(t, [{ when: ["check"], exit: { green: 0, yellow: 1, red: 2 }[color], json: body }]);
+  s.control.answers.quickPick.push(pickA, anywhere);
+  await s.run("arkguard.checkSinceSnapshot");
+  return { message: s.control.allMessages()[0], lines: s.control.output().split("\n").filter(Boolean) };
+}
+
+test("vsc_17 a collapsed message already says that something was not checked, and says how much once", async (t) => {
+  const unread = [".env: sensitive file", "b.json: too large"];
+  for (const [color, options] of [["green", {}], ["yellow", {}], ["yellow", { confirmed: true }]]) {
+    const { message } = await checkedWith(t, color, { unread, ...options });
+    const seen = message.slice(0, COLLAPSED);
+    assert.match(seen, /^Not everything was checked · ArkadianGuard verdict: /, message);
+    assert.ok(seen.includes(color.toUpperCase()), seen);
+    assert.equal(countsNamed(message), 1, message);
+    assert.match(message, /ArkadianGuard output\./);
+    const all = await checkedWith(t, color, options);
+    assert.match(all.message, /^ArkadianGuard verdict: /);
+    assert.doesNotMatch(all.message, /not checked this time|not everything/i);
+  }
+});
+
+test("vsc_17 no change found also says at once that something was not checked", async (t) => {
+  const some = await checkedWith(t, "yellow", { unread: [".env: sensitive file"], files: 0 });
+  assert.match(some.message.slice(0, COLLAPSED), /^Not everything was checked · ArkadianGuard found no change/);
+  assert.equal(countsNamed(some.message), 1);
+  const none = await checkedWith(t, "yellow", { files: 0 });
+  assert.match(none.message, /^ArkadianGuard found no change/);
+});
+
+test("vsc_17 a red message starts with the verdict", async (t) => {
+  const { message } = await checkedWith(t, "red", { unread: [".env: sensitive file"] });
+  assert.match(message, /^ArkadianGuard verdict: RED/);
+  assert.match(message, /Not checked this time: 1,/);
+});
+
+test("vsc_17 the last line of the output repeats the result, because the editor opens the output at its end", async (t) => {
+  for (const [color, options] of [["green", {}], ["yellow", {}], ["yellow", { confirmed: true }], ["red", {}]]) {
+    for (const unread of [[], [".env: sensitive file", "b.json: too large"]]) {
+      const { lines } = await checkedWith(t, color, { unread, ...options });
+      const verdict = lines.find((l) => l.startsWith("  verdict: ")).slice("  verdict: ".length);
+      const last = lines.at(-1);
+      assert.ok(last.startsWith(`  result: ${verdict}`), last);
+      assert.equal(countsNamed(last), unread.length > 0 ? 1 : 0, last);
+      assert.equal(lines.filter((l) => l.startsWith("  result: ")).length, 1);
+    }
+  }
 });
 
 test("vsc_16 a secret file is counted whatever its name is", () => {

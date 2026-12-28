@@ -74,7 +74,7 @@ pub fn locate(root: &WorkspaceRoot) -> Result<Option<GitDirs>, OpError> {
     let git_dir = if meta.is_dir() {
         inside(&project, &dot)?
     } else {
-        let text = std::fs::read_to_string(&dot)
+        let text = crate::paths::read_ordinary_text(&dot)
             .map_err(|e| err(ErrorKind::Storage, format!("{}: {e}", dot.display())))?;
         let target = text
             .trim()
@@ -89,7 +89,7 @@ pub fn locate(root: &WorkspaceRoot) -> Result<Option<GitDirs>, OpError> {
             })?;
         inside(&project, &joined(root.path(), target)?)?
     };
-    let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
+    let common_dir = match crate::paths::read_ordinary_text(&git_dir.join("commondir")) {
         Ok(text) => inside(&project, &joined(&git_dir, text.trim())?)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
         Err(e) => return Err(err(ErrorKind::Storage, format!("commondir: {e}"))),
@@ -159,7 +159,7 @@ fn check_alternates(dirs: &GitDirs) -> Result<(), OpError> {
         .join("objects")
         .join("info")
         .join("alternates");
-    match std::fs::read(&file) {
+    match crate::paths::read_ordinary(&file) {
         Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Ok(()),
         Ok(_) => Err(err(
             ErrorKind::Refused,
@@ -770,6 +770,9 @@ pub fn clear_private_copies(dir: &Path, own_pid: u32) -> Result<(), OpError> {
 }
 
 fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    if cfg!(unix) {
+        return arkguard_winsec::open_without_following(path);
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -1194,7 +1197,12 @@ pub fn hold_folder(path: &Path) -> Result<std::fs::File, OpError> {
             ),
         )
     };
-    let folder = options.open(path).map_err(|_| refused())?;
+    let opened = if cfg!(unix) {
+        arkguard_winsec::open_without_following(path)
+    } else {
+        options.open(path)
+    };
+    let folder = opened.map_err(|_| refused())?;
     let meta = folder.metadata().map_err(|_| refused())?;
     if crate::paths::special_entry(&meta).is_some() || !meta.is_dir() {
         return Err(refused());

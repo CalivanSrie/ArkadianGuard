@@ -677,10 +677,16 @@ pub struct CacheDirs {
 #[cfg(feature = "disk")]
 impl CacheDirs {
     pub fn from_env() -> CacheDirs {
-        let Some(home) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) else {
+        let home = if cfg!(unix) {
+            arkguard_winsec::profile_folder().ok()
+        } else {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let Some(home) = home else {
             return CacheDirs::default();
         };
-        let home = Path::new(&home);
         CacheDirs {
             cargo: Some(home.join(".cargo").join("registry").join("cache")),
             go: Some(

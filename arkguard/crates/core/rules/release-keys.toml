@@ -5,3 +5,9 @@ purpose = "release"
 key = "MCowBQYDK2VwAyEAOXkFUUhnJkxLJ4W4IzZdvDg9l0VDCNgQFJBipemZTw0="
 fingerprint = "SHA256:79a0ac6083c6203c31020b4cbe5926f01500470ab38a28d964f4ab504493828d"
 added = "2026-11-05"
+
+[[key]]
+purpose = "release"
+key = "MCowBQYDK2VwAyEAzuPFiY/jvNbFSZ1a9xa8De+OeB5dzDH8PdbiZE0M1no="
+fingerprint = "SHA256:7aad90e642de60e1c8aeffae6903c13b238e16d4fa1476900708b517ffce2dd3"
+added = "2026-12-28"

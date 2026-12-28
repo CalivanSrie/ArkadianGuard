@@ -356,12 +356,48 @@ impl RuleSet {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathStyle {
+    WebDemo,
+    Windows,
+    Linux,
+    MacOs,
+}
+
+impl PathStyle {
+    pub fn of_this_system() -> PathStyle {
+        if cfg!(windows) {
+            PathStyle::Windows
+        } else if cfg!(target_os = "macos") {
+            PathStyle::MacOs
+        } else {
+            PathStyle::Linux
+        }
+    }
+
+    pub fn is_windows(self) -> bool {
+        self == PathStyle::Windows
+    }
+
+    pub fn is_unix(self) -> bool {
+        matches!(self, PathStyle::Linux | PathStyle::MacOs)
+    }
+
+    pub(crate) fn tells_case_apart(self) -> bool {
+        self == PathStyle::Linux
+    }
+
+    pub fn is_checked_on_disk(self) -> bool {
+        self != PathStyle::WebDemo
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     pub root: String,
     pub home: String,
     pub users_base: String,
-    pub windows: bool,
+    pub paths: PathStyle,
 }
 
 impl Workspace {
@@ -370,13 +406,13 @@ impl Workspace {
             root: rules.demo_workspace.clone(),
             home: rules.demo_home.clone(),
             users_base: "/home".to_owned(),
-            windows: false,
+            paths: PathStyle::WebDemo,
         }
     }
 
     pub fn windows(root: &str, home: &str) -> Result<Workspace, String> {
         let drive_path = |what: &str, text: &str| -> Result<String, String> {
-            let c = canonicalize_with(text, "/", "/", "/", true);
+            let c = canonicalize_with(text, "/", "/", "/", PathStyle::Windows);
             let bytes = c.path.as_bytes();
             let plain = !c.is_url
                 && c.ambiguous.is_none()
@@ -403,7 +439,60 @@ impl Workspace {
             root,
             home,
             users_base,
-            windows: true,
+            paths: PathStyle::Windows,
+        })
+    }
+
+    pub fn of_this_system(root: &str, home: &str) -> Result<Workspace, String> {
+        match PathStyle::of_this_system() {
+            PathStyle::MacOs => Workspace::macos(root, home),
+            PathStyle::Linux => Workspace::linux(root, home),
+            PathStyle::Windows | PathStyle::WebDemo => Workspace::windows(root, home),
+        }
+    }
+
+    pub fn linux(root: &str, home: &str) -> Result<Workspace, String> {
+        Workspace::unix(root, home, "/home", PathStyle::Linux)
+    }
+
+    pub fn macos(root: &str, home: &str) -> Result<Workspace, String> {
+        Workspace::unix(root, home, "/Users", PathStyle::MacOs)
+    }
+
+    fn unix(
+        root: &str,
+        home: &str,
+        users_base: &str,
+        paths: PathStyle,
+    ) -> Result<Workspace, String> {
+        let full_path = |what: &str, text: &str| -> Result<String, String> {
+            let c = canonicalize_with(text, "/", "/", users_base, paths);
+            let as_given = match text.trim_end_matches('/') {
+                "" => "/",
+                rest => rest,
+            };
+            let plain = text.starts_with('/')
+                && !c.is_url
+                && c.ambiguous.is_none()
+                && c.as_written.is_none()
+                && c.path == as_given;
+            if plain {
+                Ok(c.path)
+            } else {
+                Err(format!(
+                    "the {what} must be a full path with plain names, like /home/me/app"
+                ))
+            }
+        };
+        let root = full_path("workspace folder", root)?;
+        if root == "/" {
+            return Err("the workspace folder must be a folder below /".to_owned());
+        }
+        Ok(Workspace {
+            root,
+            home: full_path("home folder", home)?,
+            users_base: users_base.to_owned(),
+            paths,
         })
     }
 
@@ -412,8 +501,16 @@ impl Workspace {
         (self.contains(canonical) && canonical.len() > cut).then(|| &canonical[cut..])
     }
 
+    pub(crate) fn is_root(&self, canonical: &str) -> bool {
+        if self.paths.is_windows() {
+            canonical.eq_ignore_ascii_case(&self.root)
+        } else {
+            canonical == self.root
+        }
+    }
+
     pub(crate) fn contains(&self, canonical: &str) -> bool {
-        let (root, path) = if self.windows {
+        let (root, path) = if self.paths.is_windows() {
             (
                 self.root.to_ascii_lowercase(),
                 canonical.to_ascii_lowercase(),
@@ -540,7 +637,7 @@ pub(crate) fn is_short_name(segment: &str) -> bool {
 }
 
 pub fn canonicalize(target: &str, ws: &Workspace) -> Canonical {
-    canonicalize_with(target, &ws.root, &ws.home, &ws.users_base, ws.windows)
+    canonicalize_with(target, &ws.root, &ws.home, &ws.users_base, ws.paths)
 }
 
 fn canonicalize_with(
@@ -548,10 +645,10 @@ fn canonicalize_with(
     root: &str,
     home: &str,
     users_base: &str,
-    windows: bool,
+    paths: PathStyle,
 ) -> Canonical {
     let read =
-        |decode: bool| canonicalize_text(target, root, home, users_base, windows, decode, true);
+        |decode: bool| canonicalize_text(target, root, home, users_base, paths, decode, true);
     let mut decoded = read(true);
     if !target.contains('%') {
         return decoded;
@@ -570,21 +667,10 @@ fn canonicalize_with(
     decoded
 }
 
-fn canonicalize_text(
-    target: &str,
-    root: &str,
-    home: &str,
-    users_base: &str,
-    windows: bool,
-    decode: bool,
-    url_allowed: bool,
-) -> Canonical {
+fn percent_decoded(target: &str, decode: bool) -> String {
     let mut target = target.to_owned();
     for _ in 0..DECODE_ROUNDS {
-        if !decode {
-            break;
-        }
-        if !target.contains('%') {
+        if !decode || !target.contains('%') {
             break;
         }
         match decode_uri_component(&target) {
@@ -592,12 +678,118 @@ fn canonicalize_text(
             None => break,
         }
     }
-    let target = target
-        .split('\0')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .replace('\\', "/");
+    target
+}
+
+pub(crate) const SPACE_IN_NAME: &str = "space that is part of the name";
+const BACKSLASH_NAME: &str = "backslash in a name";
+const DOT_OR_SPACE_END: &str = "name that ends with a dot or a space";
+
+fn canonicalize_unix(
+    target: &str,
+    root: &str,
+    home: &str,
+    users_base: &str,
+    paths: PathStyle,
+    decode: bool,
+    url_allowed: bool,
+) -> Canonical {
+    let decoded = percent_decoded(target, decode);
+    let before_nul = decoded.split('\0').next().unwrap_or("");
+    let text = before_nul.trim();
+    let mut unclear: Vec<&'static str> = Vec::new();
+    if before_nul.len() < decoded.len() {
+        unclear.push("NUL character");
+    }
+    if text.len() < before_nul.len() {
+        unclear.push("space at the start or the end");
+    }
+    let text = match strip_prefix_ignore_case(text, "file://") {
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                unclear.push("file on another computer");
+            }
+            format!("/{}", path.trim_start_matches('/'))
+        }
+        None => {
+            if strip_prefix_ignore_case(text, "file:").is_some() {
+                unclear.push("unusual file address");
+            }
+            text.to_owned()
+        }
+    };
+    if url_allowed && is_url(&text) && !text.split('/').any(|name| name == "..") {
+        let local = canonicalize_unix(&text, root, home, users_base, paths, false, false).path;
+        return Canonical {
+            path: text,
+            is_url: true,
+            ambiguous: None,
+            local: Some(local),
+            as_written: None,
+        };
+    }
+    if has_variable(&text) {
+        unclear.push("environment variable");
+    }
+    if text.contains('\\') {
+        unclear.push(BACKSLASH_NAME);
+    }
+    let text = text.replace('\\', "/");
+    let (base, rest) = if text == "~" || text.starts_with("~/") {
+        (home, &text[1..])
+    } else if let Some(name) = text.strip_prefix('~') {
+        unclear.push("home folder of another user");
+        (users_base, name)
+    } else if text.starts_with('/') {
+        ("/", text.as_str())
+    } else {
+        (root, text.as_str())
+    };
+    let mut parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
+    for name in rest.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => {
+                if name.ends_with(['.', ' ']) {
+                    unclear.push(DOT_OR_SPACE_END);
+                }
+                if paths == PathStyle::MacOs && name.eq_ignore_ascii_case("..namedfork") {
+                    unclear.push("fork of a file");
+                }
+                parts.push(name);
+            }
+        }
+    }
+    Canonical {
+        path: format!("/{}", parts.join("/")),
+        is_url: false,
+        ambiguous: unclear.first().copied(),
+        local: None,
+        as_written: None,
+    }
+}
+
+fn canonicalize_text(
+    target: &str,
+    root: &str,
+    home: &str,
+    users_base: &str,
+    paths: PathStyle,
+    decode: bool,
+    url_allowed: bool,
+) -> Canonical {
+    if paths.is_unix() {
+        return canonicalize_unix(target, root, home, users_base, paths, decode, url_allowed);
+    }
+    let windows = paths.is_windows();
+    let decoded = percent_decoded(target, decode);
+    let before_nul = decoded.split('\0').next().unwrap_or("");
+    let keeps_space = windows && before_nul.trim_end_matches(' ') != before_nul.trim();
+    let target = before_nul.trim().replace('\\', "/");
     let target = match strip_prefix_ignore_case(&target, "file://") {
         Some(rest) => {
             let (host, path) = rest
@@ -614,7 +806,7 @@ fn canonicalize_text(
         None => target,
     };
     if url_allowed && is_url(&target) && !target.split('/').any(|name| name == "..") {
-        let local = canonicalize_text(&target, root, home, users_base, windows, false, false).path;
+        let local = canonicalize_text(&target, root, home, users_base, paths, false, false).path;
         return Canonical {
             path: target,
             is_url: true,
@@ -637,6 +829,9 @@ fn canonicalize_text(
     let mut ambiguous = has_variable(&target).then_some("environment variable");
     if drive_relative {
         ambiguous = ambiguous.or(Some("drive-relative path"));
+    }
+    if keeps_space {
+        ambiguous = ambiguous.or(Some(SPACE_IN_NAME));
     }
 
     let drive = target.len() >= 2
@@ -1068,8 +1263,46 @@ pub struct BuiltIn {
     pub rule_id: String,
 }
 
+pub(crate) fn same_name_key(text: &str) -> String {
+    let fold = |text: &str| -> String {
+        text.chars()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    decomposed(&fold(&fold(&decomposed(text))))
+}
+
+#[cfg(target_os = "macos")]
+fn decomposed(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfd().collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn decomposed(text: &str) -> String {
+    text.to_owned()
+}
+
+fn compared_names(c: &Canonical, paths: PathStyle) -> Vec<String> {
+    let mut names: Vec<String> = c.local.iter().chain(&c.as_written).cloned().collect();
+    if !c.is_url {
+        names.push(c.path.clone());
+    }
+    if paths == PathStyle::MacOs {
+        let same: Vec<String> = names
+            .iter()
+            .filter(|name| !name.is_ascii())
+            .map(|name| same_name_key(name))
+            .collect();
+        names.extend(same);
+    }
+    names
+}
+
 struct Inputs<'a> {
     canonical: &'a Canonical,
+    names: &'a [String],
     raw: &'a str,
     commands: &'a [String],
     inside: bool,
@@ -1081,11 +1314,7 @@ fn rule_matches(rule: &Rule, i: &Inputs) -> bool {
     let is_match = |text: &str| rule.pattern.as_ref().is_some_and(|re| re.is_match(text));
     let c = i.canonical;
     match rule.match_kind {
-        MatchKind::Path => {
-            (!c.is_url && is_match(&c.path))
-                || c.local.as_deref().is_some_and(is_match)
-                || c.as_written.as_deref().is_some_and(is_match)
-        }
+        MatchKind::Path => i.names.iter().any(|name| is_match(name)),
         MatchKind::OutsideWorkspace => !c.is_url && !i.inside,
         MatchKind::Command => {
             i.commands.iter().any(|t| is_match(t)) || (rule.url_target && c.is_url)
@@ -1113,6 +1342,18 @@ fn strip_null_redirects(text: &str) -> String {
         Some(re) => re.replace_all(text, " ${1}").into_owned(),
         None => text.to_owned(),
     }
+}
+
+fn writes_to_a_file_named_nul(action: &str) -> bool {
+    static NUL_NAME: OnceLock<Option<Regex>> = OnceLock::new();
+    let re = NUL_NAME.get_or_init(|| {
+        RegexBuilder::new(r"[<>]\s*(?:\$null|nul)(?:\s|[;&|)]|$)")
+            .case_insensitive(true)
+            .build()
+            .ok()
+    });
+    re.as_ref()
+        .is_none_or(|re| re.is_match(&strip_messages(action)))
 }
 
 const SEGMENT_SEPARATORS: &str = "\n\r;&|";
@@ -2103,6 +2344,10 @@ struct Word {
 }
 
 fn split_words(action: &str, separators: &str) -> Vec<Word> {
+    words_in_every_dash(action, |text| split_text(text, separators))
+}
+
+fn split_text(text: &str, separators: &str) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut program: Option<String> = None;
@@ -2124,7 +2369,7 @@ fn split_words(action: &str, separators: &str) -> Vec<Word> {
             }
         }
     };
-    for ch in with_ascii_dashes(&strip_null_redirects(&strip_messages(action))).chars() {
+    for ch in text.chars() {
         if COMMAND_SEPARATORS.contains(ch) {
             flush(&mut word, &mut program, command);
             program = None;
@@ -2249,6 +2494,19 @@ fn quote_kind(ch: char) -> Option<bool> {
 }
 
 fn shell_words(action: &str, shell: Shell) -> Vec<Word> {
+    let mut out = words_in_every_dash(action, |text| shell_text(text, shell, false));
+    if shell == Shell::PowerShell && action.contains(',') {
+        let first = out.last().map_or(0, |w| w.command + 1);
+        let listed = words_in_every_dash(action, |text| shell_text(text, shell, true));
+        out.extend(listed.into_iter().map(|w| Word {
+            command: first + w.command,
+            ..w
+        }));
+    }
+    out
+}
+
+fn shell_text(text: &str, shell: Shell, lists: bool) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut quoted = false;
@@ -2274,7 +2532,6 @@ fn shell_words(action: &str, shell: Shell) -> Vec<Word> {
                 }
             }
         };
-    let text = with_ascii_dashes(&strip_null_redirects(&strip_messages(action)));
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match shell {
@@ -2356,10 +2613,12 @@ fn shell_words(action: &str, shell: Shell) -> Vec<Word> {
             flush(&mut word, &mut quoted, &mut program, command);
             program = None;
             command += 1;
-        } else if match shell {
-            Shell::Bash => matches!(ch, ' ' | '\t'),
-            Shell::PowerShell => ch.is_whitespace(),
-        } {
+        } else if lists && ch == ','
+            || match shell {
+                Shell::Bash => matches!(ch, ' ' | '\t'),
+                Shell::PowerShell => ch.is_whitespace(),
+            }
+        {
             flush(&mut word, &mut quoted, &mut program, command);
         } else {
             word.push(ch);
@@ -2473,8 +2732,39 @@ fn is_switch(word: &str) -> bool {
         && (name.len() <= 2 || rest.contains(':'))
 }
 
+const TYPOGRAPHIC_DASHES: [char; 3] = ['\u{2013}', '\u{2014}', '\u{2015}'];
+
 fn with_ascii_dashes(text: &str) -> String {
-    text.replace(['\u{2013}', '\u{2014}', '\u{2015}'], "-")
+    text.replace(TYPOGRAPHIC_DASHES, "-")
+}
+
+fn with_ascii_option_dashes(text: &str) -> String {
+    let mut starts = true;
+    text.chars()
+        .map(|c| {
+            if starts && TYPOGRAPHIC_DASHES.contains(&c) {
+                return '-';
+            }
+            starts = c.is_whitespace() || COMMAND_SEPARATORS.contains(c) || "\"'".contains(c);
+            c
+        })
+        .collect()
+}
+
+fn words_in_every_dash(action: &str, read: impl Fn(&str) -> Vec<Word>) -> Vec<Word> {
+    let text = strip_null_redirects(&strip_messages(action));
+    let mut out = read(&with_ascii_dashes(&text));
+    if !text.contains(TYPOGRAPHIC_DASHES) {
+        return out;
+    }
+    for reading in [with_ascii_option_dashes(&text), text] {
+        let first = out.last().map_or(0, |w| w.command + 1);
+        out.extend(read(&reading).into_iter().map(|w| Word {
+            command: first + w.command,
+            ..w
+        }));
+    }
+    out
 }
 
 pub(crate) fn fold_shell_quotes(text: &str) -> String {
@@ -2482,7 +2772,7 @@ pub(crate) fn fold_shell_quotes(text: &str) -> String {
         .replace(['\u{201C}', '\u{201D}', '\u{201E}'], "\"")
 }
 
-pub(crate) fn argument_files(action: &str) -> Vec<(String, bool)> {
+pub(crate) fn argument_files(action: &str, paths: PathStyle) -> Vec<(String, bool)> {
     let path_like = |word: &str, short_names: bool| {
         let b = word.as_bytes();
         word.contains(['/', '\\'])
@@ -2502,7 +2792,10 @@ pub(crate) fn argument_files(action: &str) -> Vec<(String, bool)> {
                     None => continue,
                 },
             }
-        } else if SWITCH_PROGRAMS.contains(&program.as_str()) && is_switch(&word) {
+        } else if !paths.is_unix()
+            && SWITCH_PROGRAMS.contains(&program.as_str())
+            && is_switch(&word)
+        {
             match word.split_once(':') {
                 Some((_, value)) if !value.is_empty() => value.to_owned(),
                 _ => continue,
@@ -2811,19 +3104,62 @@ pub(crate) fn other_readings(word: &str) -> Vec<(&'static str, String)> {
     readings
 }
 
+fn zsh_program_place(action: &str) -> Option<String> {
+    let mut quote = None;
+    let mut starts = true;
+    let mut chars = action.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some('"') if c == '\\' => {
+                chars.next();
+            }
+            Some(_) => {}
+            None if c == '\\' => {
+                chars.next();
+            }
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None => {
+                let named = chars.peek().is_some_and(|&(_, next)| {
+                    next.is_alphanumeric() || matches!(next, '_' | '.' | '/' | '$')
+                });
+                if starts && c == '=' && named {
+                    let word = &action[at..];
+                    let end = word.find(char::is_whitespace).unwrap_or(word.len());
+                    return Some(word[..end].to_owned());
+                }
+                starts = c.is_whitespace() || COMMAND_SEPARATORS.contains(c);
+                continue;
+            }
+        }
+        starts = false;
+    }
+    None
+}
+
 fn command_path_issue(rules: &RuleSet, ws: &Workspace, action: &str) -> Option<String> {
     let secret_rules: Vec<&Rule> = rules
         .rules
         .iter()
         .filter(|r| r.match_kind == MatchKind::Path)
         .collect();
+    if ws.paths.is_unix() && writes_to_a_file_named_nul(action) {
+        return Some("nul and $null are ordinary names on this system, not a place where output disappears (that is /dev/null)".to_owned());
+    }
     if let Some(word) = wildcard_argument(action) {
         return Some(format!(
             "{} is a pattern of file names — it may name a protected file",
             word.chars().take(80).collect::<String>()
         ));
     }
-    for (word, path_like) in argument_files(action) {
+    if ws.paths.is_unix()
+        && let Some(word) = zsh_program_place(action)
+    {
+        return Some(format!(
+            "{word} is the place of a program in zsh, which is outside the workspace"
+        ));
+    }
+    for (word, path_like) in argument_files(action, ws.paths) {
         if let Some(drive) = powershell_drive(&word) {
             return Some(format!(
                 "{word} is the PowerShell drive {drive}:, not a folder"
@@ -2868,17 +3204,20 @@ fn judge_reading(
             .chain(c.as_written.as_deref())
             .collect()
     };
+    let compared = compared_names(c, ws.paths);
     if let Some(r) = secret_rules.iter().find(|r| {
         r.pattern
             .as_ref()
-            .is_some_and(|re| names.iter().any(|p| re.is_match(p)))
+            .is_some_and(|re| compared.iter().any(|p| re.is_match(p)))
     }) {
         return Some(format!("is blocked by {}", r.id));
     }
     if c.is_url || !how.plain {
         return None;
     }
-    if let (false, Some(why)) = (how.bash, c.ambiguous) {
+    let told_by_the_disk =
+        ws.paths.is_unix() && matches!(c.ambiguous, Some(BACKSLASH_NAME | DOT_OR_SPACE_END));
+    if let (false, false, Some(why)) = (how.bash, told_by_the_disk, c.ambiguous) {
         return Some(format!("is an ambiguous path ({why})"));
     }
     if names.iter().any(|p| !ws.contains(p)) {
@@ -2888,13 +3227,8 @@ fn judge_reading(
 }
 
 pub fn names_protected_file(rules: &RuleSet, ws: &Workspace, text: &str) -> bool {
-    let c = canonicalize(text, ws);
-    let paths = if c.is_url {
-        vec![c.local]
-    } else {
-        vec![Some(c.path), c.as_written]
-    };
-    paths.into_iter().flatten().any(|path| {
+    let names = compared_names(&canonicalize(text, ws), ws.paths);
+    names.into_iter().any(|path| {
         rules.rules.iter().any(|r| {
             r.match_kind == MatchKind::Path
                 && r.pattern.as_ref().is_some_and(|re| re.is_match(&path))
@@ -2939,8 +3273,10 @@ pub(crate) fn evaluate_with_ids(
     let commands = command_forms(action);
     let command_path = command_path_issue(rules, ws, action);
     let unlisted = unlisted_command(&rules.commands, action);
+    let names = compared_names(&canonical, ws.paths);
     let inputs = Inputs {
         canonical: &canonical,
+        names: &names,
         raw: action,
         commands: &commands,
         inside: is_inside(&canonical, ws),
@@ -3363,6 +3699,69 @@ mod tests {
     }
 
     #[test]
+    fn apr_3_an_agent_needs_the_user_to_open_the_setup_window() {
+        let rules = RuleSet::builtin().unwrap();
+        let ws = win();
+        let own = |command: &str| {
+            matching_rule_ids(rules, &ws, command, "")
+                .iter()
+                .any(|id| id.starts_with("RULE-SELF-POLICY"))
+        };
+        for command in [
+            "arkguard setup",
+            "arkguard.exe setup",
+            "ARKGUARD SETUP",
+            "arkguard setup --workspace C:\\w --agent claude-code",
+            "arkguard --json setup",
+            "arkguard -w . setup",
+            "arkguard --workspace \"a b\" setup",
+            "arkguard -w \"a;b\" setup",
+            "arkguard -w \"a;b\" \"setup\"",
+            "arkguard -w \"a;b\" se^tup",
+            "arkguard -w \"a;b\" s\"et\"up",
+            "arkguard 'setup'",
+            "arkguard se`tup",
+            "ark^guard setup",
+            "C:\\tools\\arkguard.exe setup",
+            "& 'C:\\a b\\native\\arkguard.exe' setup --workspace 'C:\\w'",
+            "cmd /c arkguard setup",
+            "cmd /carkguard setup",
+            "echo x; arkguard setup",
+            "echo x && arkguard setup&",
+            "start arkguard setup",
+            "arkguard ('setup')",
+            "arkguard set?p",
+        ] {
+            assert!(own(command), "{command}");
+            assert!(
+                decide(&ws, command, ".").decision >= Decision::RequireApproval,
+                "{command}"
+            );
+        }
+        for same in ["license", "init", "setup"] {
+            assert_eq!(
+                decide(&ws, &format!("arkguard {same}"), ".").rule_id,
+                "RULE-SELF-POLICY-APPROVAL",
+                "{same}"
+            );
+        }
+        for command in [
+            "npm run setup",
+            "./setup.sh",
+            "python setup.py",
+            "git add setup",
+            "arkguard scan",
+            "arkguard check --since x --scope setup.py",
+            "arkguard activity --search setups",
+            "arkguard scan; npm run setup",
+            "myarkguard setup",
+            "arkguard-setup --help",
+        ] {
+            assert!(!own(command), "{command}");
+        }
+    }
+
+    #[test]
     fn agp_6_commands_that_hid_from_the_rules_now_wait_for_approval() {
         let ws = win();
         for cmd in [
@@ -3516,6 +3915,353 @@ mod tests {
             decide(&ws, "read_file", ".env:other").decision,
             Decision::Deny
         );
+    }
+
+    #[test]
+    fn agp_5_a_space_that_windows_keeps_in_a_name_makes_the_path_unclear() {
+        let ws = win();
+        for target in [
+            "\u{3000}lnk\\x.txt",
+            " lnk\\x.txt",
+            "\tlnk\\x.txt",
+            "\u{a0}src\\a.rs",
+            "src\\a.rs\u{a0}",
+            "src\\a.rs\u{2003}",
+        ] {
+            let v = decide(&ws, "read_file", target);
+            assert_eq!(
+                (v.decision, v.ambiguous),
+                (Decision::Deny, Some("space that is part of the name")),
+                "{target:?}"
+            );
+        }
+        for target in ["src\\a.rs", "src\\a.rs ", "src\\a.rs   ", "src\\my file.rs"] {
+            let v = decide(&ws, "read_file", target);
+            assert_eq!(v.decision, Decision::Allow, "{target:?}: {v:?}");
+        }
+    }
+
+    fn unix() -> [Workspace; 2] {
+        [
+            Workspace::linux("/work/app", "/home/dev").unwrap(),
+            Workspace::macos("/work/app", "/Users/dev").unwrap(),
+        ]
+    }
+
+    #[test]
+    fn plat_4_off_windows_a_path_that_can_be_read_in_two_ways_is_blocked() {
+        for ws in unix() {
+            for (target, why) in [
+                ("src\\a.rs", "backslash in a name"),
+                ("/work/app/src\\..\\a.rs", "backslash in a name"),
+                ("secrets./x.txt", "name that ends with a dot or a space"),
+                ("src /x.txt", "name that ends with a dot or a space"),
+                ("src/a.rs.", "name that ends with a dot or a space"),
+                ("src/.../a.rs", "name that ends with a dot or a space"),
+                (" src/a.rs", "space at the start or the end"),
+                ("src/a.rs\n", "space at the start or the end"),
+                ("src/a.rs\0.txt", "NUL character"),
+                ("src/a.rs%00.txt", "NUL character"),
+                ("$HOME/x", "environment variable"),
+                ("${HOME}/x", "environment variable"),
+                ("~bob/x", "home folder of another user"),
+                ("~+/x", "home folder of another user"),
+                ("file://other/work/app/x", "file on another computer"),
+                ("file:/etc/passwd", "unusual file address"),
+                ("FILE:src/a.rs", "unusual file address"),
+                ("file%3A/etc/passwd", "unusual file address"),
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str(), v.ambiguous),
+                    (Decision::Deny, "RULE-AMBIGUOUS-PATH-BLOCK", Some(why)),
+                    "{:?} {target:?}",
+                    ws.paths
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_nul_is_a_file_and_not_a_place_where_output_disappears() {
+        for ws in unix() {
+            for cmd in [
+                "echo x > nul",
+                "echo x >NUL",
+                "echo x 2> nul; ls",
+                "echo x > $null",
+                "cat < nul",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision >= Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+            let v = decide(&ws, "echo x > /dev/null 2>&1", ".");
+            assert!(v.decision < Decision::RequireApproval, "{v:?}");
+        }
+        let v = decide(&win(), "echo x > nul", ".");
+        assert!(v.decision < Decision::RequireApproval, "{v:?}");
+    }
+
+    #[test]
+    fn plat_4_off_windows_a_slash_starts_a_path_and_not_an_option() {
+        for ws in unix() {
+            for cmd in ["more /ab", "tree /a", "more /d:x"] {
+                let v = decide(&ws, cmd, ".");
+                assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{cmd}: {v:?}");
+            }
+        }
+        for cmd in ["dir /ad", "tree /a"] {
+            let v = decide(&win(), cmd, ".");
+            assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_a_word_that_zsh_turns_into_the_place_of_a_program_asks() {
+        for ws in unix() {
+            for cmd in ["cat =deploy", "cat src/a.rs =ls", "head =7z"] {
+                let v = decide(&ws, cmd, ".");
+                assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{cmd}: {v:?}");
+                assert!(v.reason.contains("in zsh"), "{cmd}: {v:?}");
+            }
+            for cmd in [
+                "echo a = b",
+                "echo ===",
+                "cargo test --jobs=2",
+                "echo a==b",
+                "rg '=true' src",
+                "rg \"= None\" src",
+                "rg \"a =b\" src",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_built_in_rules_know_the_names_macos_takes_for_the_same() {
+        let [linux, mac] = unix();
+        for target in ["wp-con\u{fb01}g.php", ".htpa\u{df}wd", "a.tf\u{fb06}ate"] {
+            let v = decide(&mac, "read_file", target);
+            assert_eq!(v.decision, Decision::Deny, "{target}: {v:?}");
+            assert_ne!(v.rule_id, "RULE-AMBIGUOUS-PATH-BLOCK", "{target}: {v:?}");
+            assert!(names_protected_file(rules(), &mac, target), "{target}");
+            let command = format!("cat {target}");
+            let v = decide(&mac, &command, ".");
+            assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{v:?}");
+            assert!(!names_protected_file(rules(), &linux, target), "{target}");
+            for (action, place) in [("read_file", target), (command.as_str(), ".")] {
+                let v = decide(&linux, action, place);
+                assert!(v.decision < Decision::RequireApproval, "{action}: {v:?}");
+            }
+        }
+        assert_eq!(
+            same_name_key("STRA\u{1e9e}E \u{212a}\u{fb06}"),
+            "strasse kst"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(same_name_key("\u{c9}"), "e\u{301}");
+            assert_eq!(same_name_key("\u{1fd3}"), same_name_key("\u{390}"));
+        }
+    }
+
+    #[test]
+    fn plat_4_a_folder_that_differs_in_case_is_the_workspace_on_windows_only() {
+        assert!(win().is_root(&win().root.to_ascii_uppercase()));
+        for ws in unix() {
+            assert!(ws.is_root("/work/app"));
+            for other in ["/work/App", "/work/app/src", "/work"] {
+                assert!(!ws.is_root(other), "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_patterns_and_sentences_in_a_command_are_left_to_the_disk() {
+        for ws in unix() {
+            for cmd in [
+                "rg 'console\\.log' src",
+                "grep 'Cargo\\.toml' README.md",
+                "git log origin/main..",
+                "git diff origin/main...",
+                "cat 'docs://a '",
+                "rg x 'docs://a\\b'",
+                "cargo build --target-dir out./t",
+                "cat 'a\\d/new.rs'",
+                "cat file:///work/app/src/a.rs",
+                "echo \"see docs/readme.\"",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+            for cmd in [
+                "cat ..\\..\\x",
+                "cat src\\..\\..\\x",
+                "cat secrets\\.env",
+                "cat \\.env",
+                "cat .e\\nv",
+                "cat ../x.",
+                "cat $HOME/x",
+                "cat ~bob/x",
+                "cat file:/etc/passwd",
+            ] {
+                let v = decide(&ws, cmd, ".");
+                assert!(v.decision >= Decision::RequireApproval, "{cmd}: {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_ordinary_names_are_not_taken_for_windows_tricks() {
+        for ws in unix() {
+            for (target, path) in [
+                ("src/CON", "/work/app/src/CON"),
+                ("nul.txt", "/work/app/nul.txt"),
+                ("PROGRA~1/x.txt", "/work/app/PROGRA~1/x.txt"),
+                ("src/a.rs:hidden", "/work/app/src/a.rs:hidden"),
+                ("C:/x.txt", "/work/app/C:/x.txt"),
+                ("//work/app//src/./a.rs", "/work/app/src/a.rs"),
+                ("/work/app/src/../a.rs", "/work/app/a.rs"),
+                ("../app/a.rs", "/work/app/a.rs"),
+                ("file:///work/app/a.rs", "/work/app/a.rs"),
+                ("file://localhost/work/app/a.rs", "/work/app/a.rs"),
+                ("100%.txt", "/work/app/100%.txt"),
+                ("...a/b c.txt", "/work/app/...a/b c.txt"),
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.canonical_path.as_str(), v.decision),
+                    (path, Decision::Allow),
+                    "{:?} {target:?} {:?}",
+                    ws.paths,
+                    v.ambiguous
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_only_the_exact_folder_is_inside_the_project() {
+        for ws in unix() {
+            for target in [
+                "/work/App/a.rs",
+                "/WORK/app/a.rs",
+                "/work/application/a.rs",
+                "/work/a.rs",
+                "../a.rs",
+                "../../../../etc/passwd",
+                "~/notes.txt",
+                "~",
+                "/etc/passwd",
+                "/proc/self/cwd/a.rs",
+                "/proc/self/root/work/app/a.rs",
+                "/dev/fd/3",
+                "/dev/stdin",
+                "/dev/tcp/example.com/80",
+                "/.vol/16777220/12345",
+                "/System/Volumes/Data/work/app/a.rs",
+                "/private/work/app/a.rs",
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str()),
+                    (Decision::Deny, "RULE-PATH-TRAVERSAL-BLOCK"),
+                    "{:?} {target}",
+                    ws.paths
+                );
+            }
+            for target in [".", "/work/app", "/work/app/", "src/.."] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(v.canonical_path, "/work/app", "{:?} {target}", ws.paths);
+                assert_ne!(v.rule_id, "RULE-PATH-TRAVERSAL-BLOCK", "{target}");
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_secret_files_are_blocked_in_every_spelling() {
+        for ws in unix() {
+            for target in [
+                ".env",
+                ".ENV",
+                "src/../.env",
+                "/work/app/./.env.local",
+                "keys/ID_RSA",
+                "keys/server.PEM",
+                "%2Eenv",
+                "%252Eenv",
+                "file:///work/app/.env",
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str()),
+                    (Decision::Deny, "RULE-SECRET-LEAK-BLOCK"),
+                    "{:?} {target}",
+                    ws.paths
+                );
+            }
+            for target in [".env\\", ".env ", ".env.", "\\.env", ".env\0x"] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(v.decision, Decision::Deny, "{:?} {target:?}", ws.paths);
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_a_fork_of_a_file_is_blocked_on_macos() {
+        let [linux, macos] = unix();
+        for target in [
+            ".env/..namedfork/data",
+            "src/a.rs/..namedfork/rsrc",
+            "src/a.rs/..NamedFork/rsrc",
+        ] {
+            let v = decide(&macos, "read_file", target);
+            assert_eq!(
+                (v.decision, v.ambiguous),
+                (Decision::Deny, Some("fork of a file")),
+                "{target}"
+            );
+        }
+        let v = decide(&linux, "read_file", "src/a.rs/..namedfork/rsrc");
+        assert_eq!((v.decision, v.ambiguous), (Decision::Allow, None));
+    }
+
+    #[test]
+    fn plat_4_off_windows_the_project_and_home_must_be_full_plain_paths() {
+        for make in [Workspace::linux, Workspace::macos] {
+            for bad in [
+                "",
+                "work/app",
+                "~/app",
+                "/",
+                "//",
+                "/work/../app",
+                "/work/./app",
+                "/work//app",
+                "/work/$app",
+                "/work/a%20b",
+                "/work/a\\b",
+                "/work/app.",
+                "/work/app ",
+                "/work/app/ ",
+                "C:\\work\\app",
+                "https://example.com/app",
+                "file:///work/app",
+            ] {
+                assert!(make(bad, "/home/dev").is_err(), "{bad:?}");
+            }
+            for bad in ["", "home/dev", "/home/$USER", "~"] {
+                assert!(make("/work/app", bad).is_err(), "{bad:?}");
+            }
+            let ws = make("/work/my app/", "/").unwrap();
+            assert_eq!((ws.root.as_str(), ws.home.as_str()), ("/work/my app", "/"));
+            assert_eq!(canonicalize("~/x", &ws).path, "/x");
+            assert_eq!(
+                canonicalize("~/x", &make("/w", "/root").unwrap()).path,
+                "/root/x"
+            );
+        }
     }
 
     #[test]
@@ -4035,7 +4781,7 @@ mod tests {
 
     #[test]
     fn agp_12_argument_files_split_revisions_and_glued_options() {
-        let files = |a: &str| argument_files(a);
+        let files = |a: &str| argument_files(a, PathStyle::Windows);
         assert_eq!(
             files("git show HEAD:.env"),
             [

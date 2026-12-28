@@ -8,7 +8,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-source)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-help-wanted)
-[![Release: 0.9.0-alpha.1](https://img.shields.io/badge/release-0.9.0--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1)
+[![Release: 0.9.1-alpha.1](https://img.shields.io/badge/release-0.9.1--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1)
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
@@ -38,16 +38,23 @@ ArkadianGuard checks what an AI wants to do **before** it touches real work, and
 /plugin install arkguard@arkadianguard
 ```
 
-Then accept the terms once and set up your project. The first message from ArkadianGuard shows the full command to copy.
+Then ask Claude for something in your project. A window with the terms opens: read to the end and click **Accept**. A second window asks whether to set up this project. After that, ask Claude again.
 
 > [!NOTE]
 > **Why is every tool call blocked at first?** On purpose. ArkadianGuard starts checking only after you agree to its terms, and until then it lets nothing through unchecked.
 
-**VS Code extension.** Get it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard), where it shows as a pre-release `0.9.0`. The scan of open files works at once.
+**VS Code extension.** Get it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard), where it shows as a pre-release. The scan of open files works at once.
 
 **Antigravity IDE** gets the same extension from Open VSX. It is waiting there for approval of the publisher name and cannot be installed from it yet.
 
-The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) has the files, their SHA-256 and how to check the signature.
+The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1) has the files, their SHA-256 and how to check the signature. [CHANGELOG.md](CHANGELOG.md) says what is new.
+
+**Already on `0.9.0-alpha.1`?** Please update, because `0.9.1-alpha.1` hides secrets that the first version let through. VS Code updates the extension by itself unless you turned that off. For the Claude Code plugin, run these in a terminal and start Claude Code again:
+
+```text
+claude plugin marketplace update arkadianguard
+claude plugin update arkguard@arkadianguard
+```
 
 ## ✨ What it does
 
@@ -71,13 +78,13 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 | Extension | Windows | macOS and Linux |
 |---|---|---|
-| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) | Not yet: needs the `arkguard` program |
+| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1) | Not yet: needs the `arkguard` program |
 | 🧩 **VS Code and Antigravity IDE** | ✅ [Pre-release out for VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) · Open VSX waiting for approval | The scan of open files is built to work there. No package yet |
-| 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | 🔄 Built and tried on the 8 sites in Chrome · store release later | Needs no program. Not tried there yet |
+| 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | 🔄 Built and tried on the 8 sites in Chrome · waiting for review in the Chrome and Edge stores | Needs no program. Not tried there yet |
 
 ## 🤝 Help wanted
 
-- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions are written for Windows and have to be just as strict elsewhere before they can be trusted. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
+- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles and passes its tests on both. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
 - **A secret or a command it misses.** [Suggest a rule](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose) with a made-up example. This is the most useful thing you can send, and it needs no code
 - **Bugs and ideas** are welcome as issues too. Pull requests from outside are not accepted for now; [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
 
@@ -95,14 +102,13 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 ## 📌 Status and roadmap
 
-Version `0.9.0-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
+Version `0.9.1-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
 1. 🔄 Open VSX, so that Antigravity IDE can install the extension
-2. Accepting the terms with a click, in place of commands
-3. Browser extension in the Chrome and Edge stores
-4. The scan of open files in VS Code on macOS and Linux
-5. `/arkguard` commands for the Claude Code plugin
-6. The full program on macOS and Linux, step by step
+2. 🔄 Browser extension in the Chrome and Edge stores
+3. The scan of open files in VS Code on macOS and Linux
+4. `/arkguard` commands for the Claude Code plugin
+5. 🔄 The full program on macOS and Linux, step by step
 
 The order may change as each part is checked. Watch this repository with **Watch → Custom → Releases** to hear about new versions.
 
@@ -110,7 +116,7 @@ Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.c
 
 ## 🧱 Source
 
-[`arkguard/`](arkguard) holds the source of version `0.9.0-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
+[`arkguard/`](arkguard) holds the source of version `0.9.1-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
 
 ```powershell
 git clone https://github.com/CalivanSrie/ArkadianGuard
@@ -135,8 +141,9 @@ The extensions are built with these open source projects. Every package carries 
 - [sha2](https://github.com/RustCrypto/hashes) and [hmac](https://github.com/RustCrypto/MACs) (MIT OR Apache-2.0): file hashes, the log chain and keyed fingerprints
 - [ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) (BSD-3-Clause) and [base64](https://github.com/marshallpierce/rust-base64) (MIT OR Apache-2.0): check the signature of a release
 - [getrandom](https://github.com/rust-random/getrandom) (MIT OR Apache-2.0): makes the random key of ArkadianVault
-- [windows-sys](https://github.com/microsoft/windows-rs) (MIT OR Apache-2.0): Windows functions, such as encryption for your account
-- [sha1](https://github.com/RustCrypto/hashes) (MIT OR Apache-2.0) and [miniz_oxide](https://github.com/Frommi/miniz_oxide) (MIT OR Zlib OR Apache-2.0): local history, a part of the paused desktop program that is still in this source
+- [windows-sys](https://github.com/microsoft/windows-rs) (MIT OR Apache-2.0): Windows functions, such as encryption for your account and the window with the terms
+- [libc](https://github.com/rust-lang/libc) (MIT OR Apache-2.0) and [rustix](https://github.com/bytecodealliance/rustix) (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT): files and folders on macOS and Linux. In this source only, not in a package yet
+- [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) ((MIT OR Apache-2.0) AND Unicode-3.0): file names that macOS treats as the same. In this source only, not in a package yet
 - [vsce](https://github.com/microsoft/vscode-vsce) (MIT): makes the store package of the editor extension; our own packer follows its manifest layout
 - [Git](https://git-scm.com/) (GPL-2.0) and [GNU Coreutils](https://www.gnu.org/software/coreutils/coreutils.html) (GPL-3.0-or-later): names of command options, read mostly from the help and manual pages of these tools, so that the policy can recognise them. None of their code is included
 

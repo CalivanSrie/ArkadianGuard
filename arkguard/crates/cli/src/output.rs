@@ -16,6 +16,7 @@ use arkguard_core::ops::context::ContextBundle;
 use arkguard_core::ops::diag::DiagPreview;
 use arkguard_core::ops::redaction::{RedactionView, SetDone, SetPlan};
 use arkguard_core::ops::service::{ActivityItem, ActivityView};
+use arkguard_core::ops::setup::{SetupView, StepState};
 use arkguard_core::ops::{
     AcceptOutcome, ApplyOutcome, ApplyPlan, CheckOutcome, DistView, ErrorKind, ExportDone,
     ExportView, Hint, LicenseAccepted, LicenseView, OpError, PolicyCheck, PolicyView, RecoverDone,
@@ -722,6 +723,36 @@ pub fn license(o: &LicenseView) -> Human {
             o.license.accept_code.as_str(),
         ]));
     }
+    h
+}
+
+pub fn setup(o: &SetupView) -> Human {
+    let mut h = Human::default();
+    if o.nothing_to_do() {
+        h.line("Everything is done already, so nothing was asked.");
+    }
+    h.line(match o.terms {
+        StepState::DoneNow => format!(
+            "Terms of Use {} accepted in the window (recorded on this machine)",
+            o.terms_version
+        ),
+        StepState::DoneBefore => {
+            format!("Terms of Use {}: accepted before", o.terms_version)
+        }
+    });
+    if let Some(project) = &o.project {
+        let folder = shown(&project.folder);
+        h.line(match (&project.covered_by, project.state) {
+            (Some(parent), _) => format!(
+                "{folder} is inside a folder that is set up: {}",
+                shown(parent)
+            ),
+            (None, StepState::DoneNow) => format!("{folder} is set up now"),
+            (None, StepState::DoneBefore) => format!("{folder} was set up before"),
+        });
+    }
+    h.line(format!("next: {}", o.next));
+    h.warn(&o.warnings);
     h
 }
 

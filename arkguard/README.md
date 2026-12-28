@@ -1,6 +1,6 @@
 # ArkadianGuard source
 
-The engine, the command line program and the three extensions of version `0.9.0-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
+The engine, the command line program and the three extensions of version `0.9.1-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
 
 ## Layout
 
@@ -9,7 +9,7 @@ The engine, the command line program and the three extensions of version `0.9.0-
 | `crates/core` | all the logic: policy engine, redaction, checks on changes, snapshots, ArkadianVault, logs, reports. No network code |
 | `crates/core/rules` | the rule files: secrets, agent policy, allowed commands, critical files |
 | `crates/cli` | the `arkguard` program: reads the arguments, calls the core, shows the answer |
-| `crates/winsec` | the Windows parts: encryption for the account, file permissions, event log, named pipe, clipboard |
+| `crates/winsec` | the parts that call the system directly: the window with the terms, encryption for the account, file permissions, event log, named pipe and clipboard on Windows, and files and folders on macOS and Linux |
 | `crates/wasm` | the text part of the engine as WebAssembly, for the editor scan and the browser extension |
 | `plugin/claude-code` | the Claude Code plugin: its manifest and hooks |
 | `extensions/vscode` | the extension for VS Code and Antigravity IDE |
@@ -18,7 +18,7 @@ The engine, the command line program and the three extensions of version `0.9.0-
 | `extensions/pack` | the packers of the three extensions |
 | `legal` | the Terms of Use and the Extensions Privacy Notice that go into every package |
 | `fixtures`, `assets` | test data. Every secret in it is made up |
-| `crates/gui`, `ui` | three files of the paused desktop program that tests of the core still read |
+| `crates/gui` | one settings file of the paused desktop program that a test of the core still reads |
 
 ## Build
 
@@ -45,6 +45,8 @@ How to try each extension from the source is in its own README: [Claude Code plu
 pwsh -NoProfile -File scripts\check.ps1
 ```
 
-It runs the formatter, `clippy`, every Rust test, the extension tests in Node, and the license and advisory checks. The last two need `cargo install cargo-deny cargo-audit`. On macOS and Linux the program refuses to run, so use Windows.
+It runs the formatter, `clippy`, every Rust test, the extension tests in Node, and the license and advisory checks. The last two need `cargo install cargo-deny cargo-audit`. One step compiles the program for macOS and Linux and needs `rustup target add x86_64-unknown-linux-gnu aarch64-apple-darwin`.
+
+On macOS and Linux, `cargo test --locked --workspace` and the extension tests run too, but the program itself refuses to run there.
 
 Test names start with the rule they prove, for example `red_4_…` for redaction or `agp_13_…` for the agent policy. The code has no comments on purpose: names and tests say what it does.

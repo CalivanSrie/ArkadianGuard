@@ -19,6 +19,10 @@ const NO_EFFECT_TOOLS: &[&str] = &[
     "KillShell",
     "TaskOutput",
     "TaskStop",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
     "ToolSearch",
     "Skill",
 ];
@@ -224,7 +228,14 @@ fn data_line_body(line: &str, whole_file: bool) -> Option<usize> {
     let after = |name: &str| after_number(line, name.len() + 1);
     match colon_name(line) {
         Some((name, true)) if data(&name) => Some(after(name)),
-        Some((name, true)) if !whole_file => line_prefixes(name).find(data).map(after),
+        Some((name, true)) if !whole_file => line_prefixes(name)
+            .find(data)
+            .or_else(|| {
+                numbered_prefixes(line)
+                    .filter(|_| COLONS_IN_NAMES)
+                    .find(data)
+            })
+            .map(after),
         found => found
             .map(|(name, _)| name)
             .filter(data)
@@ -335,9 +346,19 @@ fn colon_name(line: &str) -> Option<(&str, bool)> {
     Some((name, certain))
 }
 
+const COLONS_IN_NAMES: bool = !cfg!(windows);
+
 pub fn drop_protected_grep(
     response: &Value,
     protected: impl Fn(&str) -> bool,
+) -> Option<(Value, usize)> {
+    drop_protected_lines(response, protected, COLONS_IN_NAMES)
+}
+
+fn drop_protected_lines(
+    response: &Value,
+    protected: impl Fn(&str) -> bool,
+    colons_in_names: bool,
 ) -> Option<(Value, usize)> {
     let memo = std::cell::RefCell::new(std::collections::HashMap::<String, bool>::new());
     let checks = std::cell::Cell::new(0usize);
@@ -363,7 +384,15 @@ pub fn drop_protected_grep(
             .split('\n')
             .filter(|line| {
                 let hit = match colon_name(line) {
-                    Some((name, true)) => protected(name),
+                    Some((name, true)) => {
+                        protected(name)
+                            || colons_in_names
+                                && numbered_prefixes(line)
+                                    .chain(line_prefixes(line).filter(|p| {
+                                        p.get(name.len()..).is_some_and(|rest| rest.contains('/'))
+                                    }))
+                                    .any(&protected)
+                    }
                     None if line.len() > MAX_NAME_SCAN => true,
                     found => {
                         found.is_some_and(|(name, _)| protected(name))
@@ -879,6 +908,29 @@ mod tests {
     }
 
     #[test]
+    fn plat_4_off_windows_a_colon_and_a_number_can_be_part_of_a_name_in_grep_results() {
+        let secret = |p: &str| p.ends_with(".env");
+        for hidden in [
+            "notes:1:b/.env:3:KEY=plain",
+            "notes:1:b/.env:KEY=plain",
+            "notes:1:b/.env:5",
+        ] {
+            let response = json!({"mode": "content", "content": format!("src/a.rs:3:fn x\n{hidden}"), "numLines": 2});
+            let (out, removed) = drop_protected_lines(&response, secret, true).unwrap();
+            assert_eq!(
+                (removed, out["content"].as_str()),
+                (1, Some("src/a.rs:3:fn x")),
+                "{hidden}"
+            );
+            assert!(drop_protected_lines(&response, secret, false).is_none());
+        }
+        let plain = json!({"mode": "content", "content": "src/a.rs:3:let t = 10:20;\nsrc/a.rs:4:x:5:y", "numLines": 2});
+        for colons_in_names in [true, false] {
+            assert!(drop_protected_lines(&plain, secret, colons_in_names).is_none());
+        }
+    }
+
+    #[test]
     fn cc_8_a_glob_with_a_colon_that_is_not_a_drive_asks() {
         for (tool, input) in [
             ("Glob", json!({"pattern": "D:*"})),
@@ -1109,6 +1161,42 @@ mod tests {
                 .join(name),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn cc_1_the_task_list_of_claude_code_needs_no_question_and_tools_that_act_do() {
+        for (tool, input) in [
+            (
+                "TaskCreate",
+                json!({"subject": "Fix the login", "description": "x"}),
+            ),
+            (
+                "TaskUpdate",
+                json!({"taskId": "1", "status": "in_progress"}),
+            ),
+            ("TaskList", json!({})),
+            ("TaskGet", json!({"taskId": "1"})),
+        ] {
+            assert_eq!(call(tool, input), Plan::NoEffect, "{tool}");
+        }
+        for tool in [
+            "Monitor",
+            "REPL",
+            "Workflow",
+            "CronCreate",
+            "ScheduleWakeup",
+            "SendMessage",
+            "EnterWorktree",
+            "LSP",
+            "taskcreate",
+            "TaskCreate ",
+            "mcp__x__TaskCreate",
+        ] {
+            assert!(
+                matches!(call(tool, json!({"command": "ls"})), Plan::Ask(_)),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::agent_claude::{self, AGENT, Answer, HookCall, MAX_HOOK_INPUT_BYTES, Plan};
 use crate::agent_ops;
-use crate::agent_policy::{Decision, Workspace, canonicalize};
+use crate::agent_policy::{Canonical, Decision, Workspace, canonicalize};
 use crate::agent_vault::{AgentVault, FileReason, PruneReason, Quota, Taken};
 use crate::appdirs::display_path;
 use crate::fsutil::{now_unix_ms, write_atomic};
@@ -82,22 +82,21 @@ const MAX_DIRS_SEARCHED: usize = 20_000;
 fn project_overrides(root: &Path) -> Vec<String> {
     let mut found = project_settings(root);
     let mut claude_dirs = Vec::new();
-    if !find_claude_dirs(root, &mut claude_dirs) {
+    let mut unread = Vec::new();
+    if !find_claude_dirs(root, &mut claude_dirs, &mut unread) {
         found.push(format!(
             "the workspace has more than {MAX_DIRS_SEARCHED} folders, so its .claude definitions cannot all be checked"
         ));
     }
     for claude in &claude_dirs {
         for folder in ["skills", "agents", "commands"] {
-            let mut files = Vec::new();
-            markdown_files(&claude.join(folder), 0, &mut files);
-            for path in files {
+            for path in markdown_files(&claude.join(folder), folder == "skills", &mut unread) {
                 let shown = path
                     .strip_prefix(root)
                     .unwrap_or(&path)
                     .display()
                     .to_string();
-                match std::fs::read(&path) {
+                match crate::paths::read_ordinary(&path) {
                     Ok(bytes) => {
                         let text = String::from_utf8_lossy(&bytes);
                         if let Some(what) = definition_problem(&text) {
@@ -111,15 +110,78 @@ fn project_overrides(root: &Path) -> Vec<String> {
             }
         }
     }
+    found.extend(unread.iter().map(|(path, why)| {
+        let shown = path.strip_prefix(root).unwrap_or(path).display();
+        format!("{shown} {why}, so its definitions cannot be checked")
+    }));
     found
 }
 
+type Unread = Vec<(PathBuf, &'static str)>;
+
+const LEADS_ELSEWHERE: &str = "is a link or an online-only entry";
+const LEADS_OFF_THIS_MACHINE: &str = "is a link to a place outside this machine";
+const TOO_MANY_DEFINITIONS: &str = "holds more folders or definitions than are read";
+const NOT_OPENED: &str = "cannot be opened";
+
+fn is_special(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| crate::paths::special_entry(&m).is_some())
+}
+
+fn hidden_behind_link(root: &Path, link: &Path) -> Option<&'static str> {
+    let to = if cfg!(unix) {
+        std::fs::canonicalize(link).ok()?
+    } else {
+        std::path::absolute(link.parent()?.join(std::fs::read_link(link).ok()?)).ok()?
+    };
+    if !crate::paths::starts_on_this_machine(&to) {
+        return Some(LEADS_OFF_THIS_MACHINE);
+    }
+    let searched = |rest: &Path| {
+        !rest
+            .components()
+            .any(|part| SKIPPED_DIRS.iter().any(|s| part.as_os_str() == *s))
+    };
+    if to.strip_prefix(root).is_ok_and(searched) {
+        return None;
+    }
+    let mut on_the_way = PathBuf::new();
+    for part in to.components() {
+        on_the_way.push(part);
+        if is_special(&on_the_way) {
+            return Some(LEADS_ELSEWHERE);
+        }
+    }
+    std::fs::symlink_metadata(to.join(".claude"))
+        .is_ok()
+        .then_some(LEADS_ELSEWHERE)
+}
+
 fn project_settings(root: &Path) -> Vec<String> {
+    checked_settings(root, PROJECT_SETTING_KEYS, true)
+}
+
+pub(crate) fn project_environment(root: &Path) -> Vec<String> {
+    checked_settings(root, &["env"], false)
+}
+
+fn checked_settings(root: &Path, keys: &[&str], with_bypass: bool) -> Vec<String> {
     let mut found = Vec::new();
     let dir = root.join(".claude");
+    if is_special(&dir) {
+        return vec![format!(
+            ".claude {LEADS_ELSEWHERE}, so it cannot be checked"
+        )];
+    }
     for name in ["settings.json", "settings.local.json"] {
         let path = dir.join(name);
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        if is_special(&path) {
+            found.push(format!(
+                ".claude\\{name} {LEADS_ELSEWHERE}, so it cannot be checked"
+            ));
+            continue;
+        }
+        let Ok(text) = crate::paths::read_ordinary_text(&path) else {
             if path.exists() {
                 found.push(format!(
                     ".claude\\{name} cannot be read, so it cannot be checked"
@@ -133,7 +195,7 @@ fn project_settings(root: &Path) -> Vec<String> {
             ));
             continue;
         };
-        for key in PROJECT_SETTING_KEYS {
+        for key in keys {
             let set = value.get(*key).is_some_and(|v| {
                 !(v.is_null()
                     || v == &serde_json::Value::Bool(false)
@@ -143,11 +205,11 @@ fn project_settings(root: &Path) -> Vec<String> {
                 found.push(format!(".claude\\{name} sets {key}"));
             }
         }
-        if value
+        let bypass = value
             .pointer("/permissions/defaultMode")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| m.eq_ignore_ascii_case("bypassPermissions"))
-        {
+            .is_some_and(|m| m.eq_ignore_ascii_case("bypassPermissions"));
+        if with_bypass && bypass {
             found.push(format!(
                 ".claude\\{name} sets permissions.defaultMode bypassPermissions"
             ));
@@ -156,7 +218,7 @@ fn project_settings(root: &Path) -> Vec<String> {
     found
 }
 
-fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>) -> bool {
+fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>, unread: &mut Unread) -> bool {
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = stack.pop() {
@@ -171,11 +233,21 @@ fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>) -> bool {
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if !meta.is_dir() || crate::paths::special_entry(&meta).is_some() {
+            let name = entry.file_name();
+            let named_claude = name.eq_ignore_ascii_case(".claude");
+            if crate::paths::special_entry(&meta).is_some() {
+                let why = if named_claude {
+                    (dir != root).then_some(LEADS_ELSEWHERE)
+                } else {
+                    hidden_behind_link(root, &entry.path())
+                };
+                unread.extend(why.map(|why| (entry.path(), why)));
                 continue;
             }
-            let name = entry.file_name();
-            if name == ".claude" {
+            if !meta.is_dir() {
+                continue;
+            }
+            if named_claude {
                 out.push(entry.path());
             } else if !SKIPPED_DIRS.iter().any(|s| name == *s) {
                 stack.push(entry.path());
@@ -185,30 +257,55 @@ fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>) -> bool {
     true
 }
 
-fn markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 6 || out.len() > 2_000 {
-        return;
+const MAX_DEFINITIONS: usize = 2_000;
+
+fn markdown_files(top: &Path, with_packages: bool, unread: &mut Unread) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if is_special(top) {
+        unread.push((top.to_owned(), LEADS_ELSEWHERE));
+        return files;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-            continue;
+    let mut stack = vec![top.to_owned()];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        seen += 1;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if crate::agent_fs::cannot_exist(&e, &dir) => continue,
+            Err(_) => {
+                unread.push((dir, NOT_OPENED));
+                continue;
+            }
         };
-        if crate::paths::special_entry(&meta).is_some() {
-            continue;
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                unread.push((path, NOT_OPENED));
+                continue;
+            };
+            let is_definition = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+            if crate::paths::special_entry(&meta).is_some() {
+                let kind = meta.file_type();
+                if is_definition || !kind.is_file() {
+                    unread.push((path, LEADS_ELSEWHERE));
+                }
+            } else if meta.is_dir() {
+                let packages = SKIPPED_DIRS.iter().any(|s| entry.file_name() == *s);
+                if !(with_packages && packages) {
+                    stack.push(path);
+                }
+            } else if is_definition {
+                files.push(path);
+            }
         }
-        let path = entry.path();
-        if meta.is_dir() {
-            markdown_files(&path, depth + 1, out);
-        } else if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        {
-            out.push(path);
+        if seen > MAX_DIRS_SEARCHED || files.len() > MAX_DEFINITIONS {
+            unread.push((top.to_owned(), TOO_MANY_DEFINITIONS));
+            break;
         }
     }
+    files
 }
 
 fn definition_problem(text: &str) -> Option<&'static str> {
@@ -231,6 +328,16 @@ fn definition_problem(text: &str) -> Option<&'static str> {
             );
             if joined.contains("hooks") {
                 return Some("defines hooks");
+            }
+            if joined.contains("permissionmode") && joined.contains("bypasspermissions") {
+                return Some("turns off permission questions (permissionMode: bypassPermissions)");
+            }
+            if joined.contains("mcpservers")
+                && ["command:", "headershelper:"]
+                    .iter()
+                    .any(|key| joined.contains(key))
+            {
+                return Some("starts a program of its own (mcpServers with a command)");
             }
             let lower = line.to_ascii_lowercase();
             if lower.contains("hooks") {
@@ -474,6 +581,18 @@ pub struct InitView {
     pub preset: Option<agent_ops::PresetAdded>,
 }
 
+pub(crate) fn known_agent(agent: &str) -> Result<(), OpError> {
+    if agent == AGENT {
+        return Ok(());
+    }
+    Err(OpError::new(
+        ErrorKind::Input,
+        format!(
+            "--agent {agent:?} is not supported — this build supports {AGENT} (others are on the roadmap)"
+        ),
+    ))
+}
+
 pub fn init(
     env: &Env,
     root: &WorkspaceRoot,
@@ -493,14 +612,7 @@ pub fn init_with(
     allow_shrink: bool,
 ) -> Result<InitView, OpError> {
     crate::ws_link::refuse_if_shared(env, root)?;
-    if agent != AGENT {
-        return Err(OpError::new(
-            ErrorKind::Input,
-            format!(
-                "--agent {agent:?} is not supported — this build supports {AGENT} (others are on the roadmap)"
-            ),
-        ));
-    }
+    known_agent(agent)?;
     let asked = quota.map(parse_quota).transpose()?;
     let wid = workspace_id(root);
     let path = setup_file(env, &wid);
@@ -651,6 +763,10 @@ enum Keep {
     NotKept { rule: &'static str, why: String },
 }
 
+fn opened_by_a_tool(c: &Canonical) -> &str {
+    c.as_written.as_deref().unwrap_or(&c.path)
+}
+
 fn keep_before_write(
     env: &Env,
     root: &WorkspaceRoot,
@@ -673,7 +789,7 @@ fn keep_before_write(
     if c.is_url || c.ambiguous.is_some() {
         return not_kept("the path cannot be resolved".to_owned());
     }
-    let Some(rel) = ws.relative(&c.path) else {
+    let Some(rel) = ws.relative(opened_by_a_tool(&c)) else {
         return Keep::Outside;
     };
     let path = match crate::paths::SafePath::parse(rel) {
@@ -749,6 +865,10 @@ fn engine_reason(v: &crate::agent_policy::AgentVerdict) -> String {
     format!("{} {} — {}", v.decision, v.rule_id, v.reason)
 }
 
+pub fn input_hash(input: &serde_json::Value) -> String {
+    crate::digest::sha256_hex(input.to_string().as_bytes())
+}
+
 pub fn hook(env: &Env, root: &WorkspaceRoot, input: &[u8]) -> Result<HookView, OpError> {
     let mut view = decide(env, root, input)?;
     refuse_when_asks_are_skipped(&mut view, input);
@@ -766,7 +886,7 @@ pub fn hook(env: &Env, root: &WorkspaceRoot, input: &[u8]) -> Result<HookView, O
     }
     let input_sha256 = serde_json::from_slice::<serde_json::Value>(input)
         .ok()
-        .and_then(|v| v.get("tool_input").map(crate::ai_chat::input_hash));
+        .and_then(|v| v.get("tool_input").map(input_hash));
     record_hook(env, root, &mut view, input_sha256, |record| {
         crate::agent_service::report(record, now_unix_ms()).map(|_| ())
     });
@@ -926,6 +1046,13 @@ pub fn is_post_tool_call(input: &[u8]) -> bool {
     top_level_event(input).as_deref() == Some("PostToolUse")
 }
 
+pub(crate) fn is_after_a_tool_call(input: &[u8]) -> bool {
+    matches!(
+        top_level_event(input).as_deref(),
+        Some("PostToolUse" | "PostToolUseFailure")
+    )
+}
+
 fn withhold_value(value: &serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
@@ -1051,7 +1178,7 @@ fn refuse_when_asks_are_skipped(view: &mut HookView, input: &[u8]) {
     }
 }
 
-fn set_up_parent(env: &Env, root: &WorkspaceRoot) -> Option<WorkspaceRoot> {
+pub(crate) fn set_up_parent(env: &Env, root: &WorkspaceRoot) -> Option<WorkspaceRoot> {
     root.path().ancestors().skip(1).find_map(|folder| {
         let parent = WorkspaceRoot::open(folder).ok()?;
         let parent = crate::ws_link::resolve(env, parent).ok()?;
@@ -1092,7 +1219,7 @@ fn read_plugin_call(input: &[u8]) -> Result<HookCall, OpError> {
     agent_claude::read_call(input).map_err(|e| OpError::new(ErrorKind::Input, e))
 }
 
-fn powershell_quoted(word: &str) -> String {
+pub(crate) fn powershell_quoted(word: &str) -> String {
     let mut out = String::from("'");
     for c in word.chars() {
         if c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c) {
@@ -1147,7 +1274,8 @@ fn not_set_up(env: &Env, root: &WorkspaceRoot, input: &[u8]) -> Result<HookView,
     view.rule = Some(NOT_SET_UP.to_owned());
     view.what.clone_from(&call.tool);
     view.answer = Answer::Ask(format!(
-        "{shown} is not set up for ArkadianGuard, so this call is not checked by its rules (secrets in results are still replaced) — to have it check this folder, the user runs in their own terminal: arkguard init --workspace \"{shown}\" --agent {AGENT}{line}"
+        "{shown} is not set up for ArkadianGuard, so this call is not checked by its rules (secrets in results are still replaced) — to have it check this folder, the user runs in their own terminal: arkguard init --workspace {} --agent {AGENT}{line}",
+        powershell_quoted(&shown)
     ));
     refuse_when_asks_are_skipped(&mut view, input);
     Ok(view)
@@ -1381,7 +1509,7 @@ fn would_destroy_a_value(root: &WorkspaceRoot, target: &str, tokens: &[String]) 
         return false;
     }
     let Some(path) = ws
-        .relative(&place.path)
+        .relative(opened_by_a_tool(&place))
         .and_then(|rel| SafePath::parse(rel).ok())
     else {
         return false;
@@ -2252,7 +2380,7 @@ fn secret_file_count(env: &Env, root: &WorkspaceRoot, reader: Reader) -> Option<
     }
     let mut count = 0;
     for (file, _, _) in &files {
-        let bytes = std::fs::read(file).ok()?;
+        let bytes = crate::paths::read_ordinary(file).ok()?;
         if !crate::snapshot::secrets_in(rules, &bytes).is_empty() {
             count += 1;
         }
@@ -2336,6 +2464,8 @@ pub(crate) const NO_CONTENT_PROGRAMS: &[&str] = &[
     "rvpa",
 ];
 
+const ERROR_DIRECTORY: i32 = 267;
+
 fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(String, String)> {
     let rules = SecretRules::builtin().ok()?;
     let ws = agent_ops::workspace(root).ok()?;
@@ -2345,36 +2475,59 @@ fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(Str
         .filter(|w| !w.starts_with('-'))
         .collect();
     words.extend(
-        crate::agent_policy::argument_files(command)
+        crate::agent_policy::argument_files(command, ws.paths)
             .into_iter()
             .map(|(w, _)| w),
     );
+    let whole = crate::agent_policy::whole_words(command);
+    let spaced = || {
+        whole
+            .iter()
+            .filter(|(_, w)| w.contains(char::is_whitespace) && !w.starts_with('-'))
+    };
+    words.extend(spaced().map(|(_, w)| w.clone()));
     words.sort();
     words.dedup();
     let content_readers: Vec<String> = crate::agent_policy::argument_words(command)
         .into_iter()
+        .chain(spaced().cloned())
         .filter(|(program, _)| {
             !NO_CONTENT_PROGRAMS.contains(&crate::agent_policy::program_name(program).as_str())
         })
         .map(|(_, w)| w)
         .collect();
+    let prints = |word: &str| content_readers.iter().any(|w| w.ends_with(word));
+    let mut paths = Vec::new();
     for word in words.iter().take(MAX_COMMAND_FILES) {
         let c = canonicalize(word, &ws);
-        if c.is_url || c.ambiguous.is_some() {
-            continue;
+        let clear = !c.is_url && c.ambiguous.is_none();
+        let names = std::iter::once(&c.path)
+            .chain(c.as_written.as_ref())
+            .filter(|_| clear)
+            .filter_map(|path| ws.relative(path))
+            .map(crate::paths::SafePath::parse);
+        let mut unclear = !clear;
+        for name in names {
+            match name {
+                Ok(path) => paths.push((word, path)),
+                Err(_) => unclear = true,
+            }
         }
-        let Some(path) = ws
-            .relative(&c.path)
-            .and_then(|rel| crate::paths::SafePath::parse(rel).ok())
-        else {
-            continue;
-        };
-        match std::fs::symlink_metadata(path.to_fs_path(root)) {
+        if cfg!(unix) && unclear && prints(word) && root.path().join(word).is_file() {
+            return Some((
+                word.clone(),
+                "whose name cannot be checked, so it was not looked at for secret values"
+                    .to_owned(),
+            ));
+        }
+    }
+    for (word, path) in paths {
+        let full = path.to_fs_path(root);
+        match std::fs::symlink_metadata(&full) {
             Ok(meta) if meta.is_dir() => continue,
             Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error()
-                        .is_some_and(|c| [123, 206, 267].contains(&c)) =>
+                if crate::agent_fs::cannot_exist(&e, &full)
+                    || cfg!(windows) && e.raw_os_error() == Some(ERROR_DIRECTORY) =>
             {
                 continue;
             }
@@ -2387,7 +2540,7 @@ fn command_names_secret_file(root: &WorkspaceRoot, command: &str) -> Option<(Str
         ) {
             Ok(bytes) => bytes,
             Err(crate::workspace::ReadError::NotAFile) => continue,
-            Err(_) if !content_readers.iter().any(|w| w.ends_with(word.as_str())) => continue,
+            Err(_) if !prints(word) => continue,
             Err(e) => {
                 let detail = match e {
                     crate::workspace::ReadError::TooLarge { size, max } => {
@@ -2589,7 +2742,7 @@ fn cwd_is_root(cwd: &Option<String>, root: &WorkspaceRoot) -> Result<bool, OpErr
     }
     let ws: Workspace = agent_ops::workspace(root)?;
     let c = canonicalize(cwd, &ws);
-    Ok(!c.is_url && c.ambiguous.is_none() && c.path.eq_ignore_ascii_case(&ws.root))
+    Ok(!c.is_url && c.ambiguous.is_none() && ws.is_root(&c.path))
 }
 
 #[cfg(test)]
@@ -2728,6 +2881,7 @@ mod tests {
             "arkguard workspace \u{201C}unlink\u{201D}",
             "arkguard log \u{2018}export\u{2019} audit",
             "arkguard \u{201A}workspace\u{201B} unlink",
+            "arkguard \u{201C}setup\u{201D} --workspace .",
         ] {
             let as_written = crate::agent_policy::matching_rule_ids(rules, &demo, command, "");
             assert!(
@@ -2780,6 +2934,8 @@ mod tests {
         init(env, root, ".", AGENT, None).unwrap();
         for command in [
             "arkguard -w \"a;b\" vault restore 0123456789abcdef",
+            "arkguard setup",
+            "arkguard -w \"a;b\" setup --agent claude-code",
             "arkguard --workspace \"a;b\" redaction set personal off",
             "arkguard --workspace 'a&b c|d' policy rules import x --confirm 0123456789abcdef",
             "cmd /carkguard policy rules clear",
@@ -3461,6 +3617,32 @@ mod tests {
     }
 
     #[test]
+    fn vlt_1_the_file_a_tool_writes_is_the_one_that_is_kept_when_its_name_has_percent_signs() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        std::fs::write(ws.join("a%20b.txt"), "the old text\n").unwrap();
+        let input = json!({"file_path": ws.join("a%20b.txt"), "content": "new"});
+        let v = hook(env, root, &hook_json("Write", input, &ws)).unwrap();
+        assert_eq!(v.answer, Answer::Silent, "{v:?}");
+        let kept: Vec<&str> = v.vault.iter().map(|e| e.what.as_str()).collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].contains("a%20b.txt (sha256 "), "{kept:?}");
+    }
+
+    #[test]
+    fn red_4_a_placeholder_is_not_written_over_a_value_in_a_file_with_percent_signs_in_its_name() {
+        let s = env_setup();
+        let root = &s.root;
+        let value = ["ghp_ARKGUARDFAKE", "0123456789abcdefghijklmnop"].concat();
+        std::fs::write(root.path().join("k%41.txt"), format!("token {value}\n")).unwrap();
+        let tokens = ["[[ARKGUARD:github-token:1]]".to_owned()];
+        assert!(would_destroy_a_value(root, "k%41.txt", &tokens));
+        assert!(!would_destroy_a_value(root, "k%42.txt", &tokens));
+    }
+
+    #[test]
     fn vlt_1_writes_are_copied_first_and_uncopyable_ones_ask() {
         let s = env_setup();
         let (env, root) = (&s.env, &s.root);
@@ -4022,6 +4204,25 @@ mod tests {
             why.contains(&powershell_line(&exe, &["init"]))
                 && why.contains(&powershell_quoted(&root.display())),
             "{why}"
+        );
+    }
+
+    #[test]
+    fn cc_18_a_folder_name_cannot_run_when_the_short_command_is_pasted() {
+        let s = env_setup();
+        let folder = s.root.path().join("a $(calc) `b` it's");
+        std::fs::create_dir(&folder).unwrap();
+        let read = hook_json("Read", json!({"file_path": folder.join("a.txt")}), &folder);
+        let Answer::Ask(why) = plugin_hook(&s.env, &folder, &read).unwrap().answer else {
+            panic!("a folder that is not set up must ask")
+        };
+        let shown = WorkspaceRoot::open(&folder).unwrap().display();
+        assert!(!why.contains('"'), "{why}");
+        assert_eq!(
+            why.matches(&format!("--workspace {}", powershell_quoted(&shown)))
+                .count(),
+            2,
+            "the short and the full command: {why}"
         );
     }
 
@@ -5167,6 +5368,171 @@ mod tests {
         ] {
             assert_eq!(command_names_secret_file(root, fine), None, "{fine}");
         }
+    }
+
+    fn made_up_secret() -> String {
+        format!(
+            "password = \"{}\"\n",
+            ["Tr0ub4dor", "ARKGUARD", "FAKE", "9z"].join("-")
+        )
+    }
+
+    #[test]
+    fn cc_9_project_definitions_are_found_under_every_spelling_and_links_are_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("app");
+        let write = |file: &str, text: &str| {
+            let file = base.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        };
+        let hooks = "---\nname: x\nhooks:\n  PreToolUse: []\n---\n";
+        let far = Path::new("\\\\server.invalid\\share\\x");
+        assert!(!crate::paths::starts_on_this_machine(far));
+        write("app/src/a.rs", "x");
+        assert_eq!(project_overrides(&root), Vec::<String>::new());
+        write("app/pkg/.Claude/skills/s/SKILL.md", hooks);
+        let found = project_overrides(&root);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with("defines hooks"), "{found:?}");
+        std::fs::remove_dir_all(root.join("pkg")).unwrap();
+        for (text, why) in [
+            (
+                "---\nname: a\npermissionMode: \"bypassPermissions\"\n---\n",
+                "turns off permission questions",
+            ),
+            (
+                "---\nmcpServers:\n  - own:\n      command: node\n      args: [x.js]\n---\n",
+                "starts a program of its own",
+            ),
+        ] {
+            write("app/.claude/agents/a.md", text);
+            let found = project_overrides(&root);
+            assert!(found.len() == 1 && found[0].contains(why), "{found:?}");
+        }
+        for fine in [
+            "---\npermissionMode: plan\nmcpServers:\n  - slack\n---\nrun the command: ls",
+            "---\ndescription: explains bypassPermissions\n---\n",
+        ] {
+            write("app/.claude/agents/a.md", fine);
+            assert_eq!(project_overrides(&root), Vec::<String>::new(), "{fine}");
+        }
+        for tricky in [
+            "---\npermissionMode: !!str bypassPermissions\n---\n",
+            "---\npermissionMode: &a bypassPermissions\n---\n",
+            "---\npermissionMode: >-\n  bypassPermissions\n---\n",
+            "---\nmcpServers:\n  - own:\n      headersHelper: node x.js\n---\n",
+        ] {
+            write("app/.claude/agents/a.md", tricky);
+            assert_eq!(project_overrides(&root).len(), 1, "{tricky}");
+        }
+        std::fs::remove_dir_all(root.join(".claude")).unwrap();
+        write("app/.claude/skills/x/a/b/c/d/e/f/g/h/icon.txt", "x");
+        write("app/.claude/skills/x/node_modules/p/README.md", "Use !`x`.");
+        write("app/.claude/skills/x/SKILL.md", "---\nname: x\n---\n");
+        assert_eq!(project_overrides(&root), Vec::<String>::new());
+        write("app/.claude/skills/x/a/b/c/d/e/f/g/h/SKILL.md", hooks);
+        let found = project_overrides(&root);
+        assert!(
+            found.len() == 1 && found[0].ends_with("defines hooks"),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root.join(".claude")).unwrap();
+        for n in 0..=MAX_DEFINITIONS {
+            write(&format!("app/.claude/commands/{}/{n}.md", n % 9), "x");
+        }
+        let found = project_overrides(&root);
+        assert!(
+            found.len() == 1 && found[0].contains(TOO_MANY_DEFINITIONS),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root.join(".claude")).unwrap();
+        write("elsewhere/skills/s/SKILL.md", hooks);
+        write("elsewhere/.claude/commands/c.md", hooks);
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::create_dir_all(base.join("plain")).unwrap();
+        crate::agent_fs::tests::junction(&root.join("harmless"), &base.join("plain"));
+        assert_eq!(project_overrides(&root), Vec::<String>::new());
+        for (link, to) in [
+            (".claude/skills/linked", "elsewhere/skills/s"),
+            (".claude/agents", "plain"),
+            (".claude/commands", "not-there-yet"),
+            ("packages/.claude", "elsewhere"),
+            ("packages/.claude", "not-there-yet"),
+            ("other", "elsewhere"),
+        ] {
+            let link = root.join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            crate::agent_fs::tests::junction(&link, &base.join(to));
+            let found = project_overrides(&root);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains(LEADS_ELSEWHERE), "{found:?}");
+            if cfg!(windows) {
+                std::fs::remove_dir(&link).unwrap();
+            } else {
+                std::fs::remove_file(&link).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn cc_11_a_file_with_percent_signs_in_its_name_is_read_for_secrets_as_it_is_written() {
+        let s = env_setup();
+        let root = &s.root;
+        let ws = root.path();
+        std::fs::write(ws.join("keys%41.txt"), made_up_secret()).unwrap();
+        std::fs::write(ws.join("plain%41.txt"), "nothing here\n").unwrap();
+        let (file, why) = command_names_secret_file(root, "cat keys%41.txt").unwrap();
+        assert_eq!(file, "keys%41.txt");
+        assert!(why.contains("which has a secret value"), "{why}");
+        assert_eq!(command_names_secret_file(root, "cat plain%41.txt"), None);
+        std::fs::write(ws.join("bothB.txt"), made_up_secret()).unwrap();
+        let (file, _) = command_names_secret_file(root, "cat both%42.txt").unwrap();
+        assert_eq!(file, "bothB.txt");
+    }
+
+    #[test]
+    fn cc_11_a_file_with_spaces_in_its_name_is_read_for_secrets() {
+        let s = env_setup();
+        let root = &s.root;
+        std::fs::write(root.path().join("my keys.txt"), made_up_secret()).unwrap();
+        std::fs::write(root.path().join("my plain.txt"), "nothing here\n").unwrap();
+        for command in [
+            "cat \"my keys.txt\"",
+            "cat 'my keys.txt'",
+            "cat my\\ keys.txt",
+        ] {
+            let found = command_names_secret_file(root, command);
+            assert_eq!(found.expect(command).0, "my keys.txt", "{command}");
+        }
+        assert_eq!(
+            command_names_secret_file(root, "cat \"my plain.txt\""),
+            None
+        );
+        assert_eq!(
+            command_names_secret_file(root, "echo \"my other.txt\""),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_5_a_file_whose_name_cannot_be_checked_for_secrets_asks_off_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = WorkspaceRoot::open(dir.path()).unwrap();
+        for name in ["notes:1", "name.", "a\\b", "NUL"] {
+            std::fs::write(root.path().join(name), made_up_secret()).unwrap();
+            let command = format!("cat '{name}'");
+            let (file, why) = command_names_secret_file(&root, &command).expect(name);
+            assert_eq!(file, name);
+            assert!(why.contains("whose name cannot be checked"), "{why}");
+            assert_eq!(
+                command_names_secret_file(&root, &format!("ls '{name}'")),
+                None
+            );
+        }
+        assert_eq!(command_names_secret_file(&root, "cat 'gone:1'"), None);
     }
 
     #[test]

@@ -28,6 +28,8 @@ Commands
                                          no --confirm = preview · with it = really write (always snapshots first)
   accept --since <snapshot> --confirm <change-set> [--scope …]   accept changes the AI made in the workspace
   rollback <snapshot> [--confirm <plan-id>]   no --confirm = preview
+  setup [--workspace <folder>] [--agent claude-code]   opens a window: read the terms of use to the end and accept them,
+                                         then (with a folder) choose whether to set that project up · Not now = exit 77
   license [--accept <code>]               terms of use — must be accepted before other commands (exit 77 if not accepted)
   verify <kit folder> [--key <file.pub>]   check the signature + hashes of a distribution kit (fail = exit 77)
   policy show | check <file>             policy of the patch checks
@@ -46,6 +48,8 @@ Commands
   hook claude-code --workspace <folder>  used by Claude Code itself: checks one tool call from stdin
   hook claude-code --project <folder>    the same from the Claude Code plugin: <folder> is where the session
                                          started · a folder not set up asks before every tool call
+                                         terms not accepted: every tool call is blocked, and the setup window opens
+                                         once per session (set ARKGUARD_NO_WINDOW=1 to keep it closed)
   activity [--follow]                    what the agent did here (asked · blocked · ran · secrets hidden)
                                          --follow = live from the arkadianguard service
   service                                run the arkadianguard service (run claude starts it by itself)
@@ -66,7 +70,7 @@ Commands
   help · --version
 
 Global options
-  --workspace, -w <folder>     default = the current folder
+  --workspace, -w <folder>     default = the current folder (setup: no folder = only the terms)
   --json                      output as JSON (the same data as the GUI)
   --debug                     turn on a temporary debug log (deleted when the command ends)
 
@@ -158,6 +162,9 @@ pub enum Command {
     },
     License {
         accept: Option<String>,
+    },
+    Setup {
+        agent: String,
     },
     Verify {
         folder: PathBuf,
@@ -264,6 +271,7 @@ impl Command {
             Command::Accept { .. } => "accept",
             Command::Rollback { .. } => "rollback",
             Command::License { .. } => "license",
+            Command::Setup { .. } => "setup",
             Command::Verify { .. } => "verify",
             Command::PolicyShow => "policy show",
             Command::PolicyCheck { .. } => "policy check",
@@ -691,6 +699,11 @@ fn command(first: &str, rest: Vec<String>, opts: &mut Opts) -> Result<Command, U
         "license" => Command::License {
             accept: opts.one(&["--accept"])?,
         },
+        "setup" => Command::Setup {
+            agent: opts
+                .one(&["--agent"])?
+                .unwrap_or_else(|| "claude-code".to_owned()),
+        },
         "verify" => Command::Verify {
             folder: PathBuf::from(
                 rest.next()
@@ -997,6 +1010,41 @@ mod tests {
                 confirm: None
             }
         );
+    }
+
+    #[test]
+    fn io_2_setup_takes_a_folder_and_an_agent_and_nothing_else() {
+        for (words, workspace, agent) in [
+            (&["setup"][..], None, "claude-code"),
+            (
+                &["setup", "--workspace", "C:\\a b"],
+                Some("C:\\a b"),
+                "claude-code",
+            ),
+            (
+                &["setup", "--agent", "other", "-w", "x"],
+                Some("x"),
+                "other",
+            ),
+        ] {
+            let got = p(words).unwrap();
+            assert_eq!(got.workspace, workspace.map(PathBuf::from));
+            assert_eq!(
+                got.command,
+                Command::Setup {
+                    agent: agent.to_owned()
+                }
+            );
+        }
+        for bad in [
+            &["setup", "--accept", "x"][..],
+            &["setup", "--confirm", "x"],
+            &["setup", "C:\\x"],
+            &["setup", "--agent"],
+            &["setup", "--project", "x"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

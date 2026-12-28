@@ -98,7 +98,7 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "target has no parent folder")
     })?;
-    let tmp = dir.join(format!(".arkguard-tmp-{}", unique_suffix()));
+    let tmp = dir.join(temporary_name());
     let written = (|| {
         let mut file = fs::File::create_new(&tmp)?;
         file.write_all(bytes)?;
@@ -109,6 +109,18 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+fn temporary_name() -> String {
+    format!(".arkguard-tmp-{}", unique_suffix())
+}
+
+pub(crate) fn write_atomic_in(
+    folder: &fs::File,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> io::Result<()> {
+    arkguard_winsec::write_in_folder(folder, name, temporary_name().as_ref(), bytes)
 }
 
 pub fn write_new(target: &Path, bytes: &[u8]) -> io::Result<()> {

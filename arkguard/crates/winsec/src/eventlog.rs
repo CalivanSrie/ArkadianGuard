@@ -8,6 +8,7 @@ pub fn event_read(source: &str) -> Result<Vec<String>, WinSecError> {
     imp::event_read(source)
 }
 
+#[cfg(any(windows, test))]
 pub fn parse_records(buffer: &[u8], source: &str, out: &mut Vec<String>) {
     const LENGTH_AT: usize = 0;
     const NUM_STRINGS_AT: usize = 26;

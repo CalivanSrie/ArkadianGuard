@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "ArkadianGuard",
   "description": "Pre-release. Scans text on this device for secrets and personal data before it leaves a listed AI chat site.",
-  "version": "0.9.0",
-  "version_name": "0.9.0-alpha.1",
+  "version": "0.9.1",
+  "version_name": "0.9.1-alpha.1",
   "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon-16.png",

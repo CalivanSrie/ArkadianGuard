@@ -26,14 +26,23 @@ pub(crate) fn builtin() -> Result<&'static RuleSet, OpError> {
     })
 }
 
-pub fn workspace(root: &WorkspaceRoot) -> Result<Workspace, OpError> {
+fn home_folder() -> Result<PathBuf, OpError> {
     let home = arkguard_winsec::profile_folder().map_err(|e| {
         OpError::new(
             ErrorKind::Storage,
             format!("cannot find your user folder ({e}) — the program cannot tell where ~ points, so it does not guess"),
         )
     })?;
-    Workspace::windows(&root.path().to_string_lossy(), &home.to_string_lossy())
+    Ok(if cfg!(unix) {
+        std::fs::canonicalize(&home).unwrap_or(home)
+    } else {
+        home
+    })
+}
+
+pub fn workspace(root: &WorkspaceRoot) -> Result<Workspace, OpError> {
+    let home = home_folder()?;
+    Workspace::of_this_system(&root.path().to_string_lossy(), &home.to_string_lossy())
         .map_err(|e| OpError::new(ErrorKind::Input, e))
 }
 
@@ -94,7 +103,7 @@ struct Stored {
 }
 
 fn read_text(path: &Path) -> Result<Option<String>, String> {
-    let file = match std::fs::File::open(path) {
+    let file = match arkguard_winsec::open_ordinary(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -120,13 +129,20 @@ fn load(env: &Env, wid: &str) -> Stored {
             rules: None,
             problems: Vec::new(),
         },
-        Ok(Some(text)) => match agent_rules::parse(&text, RuleSource::User, true) {
-            Ok(rules) => Stored {
-                path,
-                text: Some(text),
-                rules: Some(rules),
-                problems: Vec::new(),
-            },
+        Ok(Some(text)) => match agent_rules::parse_for_this_system(&text, RuleSource::User) {
+            Ok(mut rules) => {
+                if cfg!(unix)
+                    && let Ok(home) = home_folder()
+                {
+                    rules.find_real_places(&home.to_string_lossy(), crate::agent_fs::real_glob);
+                }
+                Stored {
+                    path,
+                    text: Some(text),
+                    rules: Some(rules),
+                    problems: Vec::new(),
+                }
+            }
             Err(problems) => Stored {
                 path,
                 text: Some(text),
@@ -266,7 +282,7 @@ pub(crate) fn eval_with_text(
 ) -> Result<AgentVerdict, OpError> {
     let rules = builtin()?;
     let ws = workspace(root)?;
-    let user = agent_rules::parse(text, RuleSource::User, true)
+    let user = agent_rules::parse_for_this_system(text, RuleSource::User)
         .map_err(|p| OpError::new(ErrorKind::Refused, problems_text(&p)))?;
     let locked = agent_locked::load();
     let layers: Vec<&UserRules> = locked.rules.iter().chain(std::iter::once(&user)).collect();
@@ -403,7 +419,8 @@ pub fn rules_import_plan(
 ) -> Result<ImportPlan, OpError> {
     let wid = workspace_id(root);
     let text = agent_rules::import(content).map_err(|p| input_error(&p))?;
-    let parsed = agent_rules::parse(&text, RuleSource::User, true).map_err(|p| input_error(&p))?;
+    let parsed =
+        agent_rules::parse_for_this_system(&text, RuleSource::User).map_err(|p| input_error(&p))?;
     if parsed.rules.is_empty() {
         return Err(OpError::new(
             ErrorKind::Input,
@@ -561,7 +578,7 @@ pub fn rules_check(
         } else {
             Ok(text.clone())
         };
-        match lines.and_then(|t| agent_rules::parse(&t, RuleSource::User, true)) {
+        match lines.and_then(|t| agent_rules::parse_for_this_system(&t, RuleSource::User)) {
             Ok(parsed) => {
                 rules = parsed.rules.len();
                 let mut seen: Vec<(RuleTarget, String, usize)> = Vec::new();
@@ -693,7 +710,7 @@ pub fn add_preset(env: &Env, root: &WorkspaceRoot, kind: &str) -> Result<PresetA
         lines.join("\n")
     );
     let text = with_block(&current, &block);
-    agent_rules::parse(&text, RuleSource::User, true).map_err(|p| input_error(&p))?;
+    agent_rules::parse_for_this_system(&text, RuleSource::User).map_err(|p| input_error(&p))?;
     let may_loosen = lines
         .iter()
         .filter(|l| l.starts_with("AUDIT") || l.starts_with("ALLOW"))

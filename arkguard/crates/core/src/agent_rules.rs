@@ -1,7 +1,8 @@
 use crate::agent_policy::{
-    AgentVerdict, BuiltIn, Decision, RuleSet, RuleSource, Unwrapped, Workspace, argument_files,
-    canonicalize, directory_options, evaluate_with_ids, names_protected_file, normalize_command,
-    normalize_command_windows, other_readings, segment_forms, unwrapped_forms,
+    AgentVerdict, BuiltIn, Decision, PathStyle, RuleSet, RuleSource, Unwrapped, Workspace,
+    argument_files, canonicalize, directory_options, evaluate_with_ids, names_protected_file,
+    normalize_command, normalize_command_windows, other_readings, same_name_key, segment_forms,
+    unwrapped_forms,
 };
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,7 @@ pub struct UserRule {
     pub decision: Decision,
     pub target: RuleTarget,
     pub glob: String,
+    real_glob: Option<String>,
     re: Regex,
     re_exact: Regex,
 }
@@ -63,6 +65,17 @@ pub struct UserRule {
 pub struct UserRules {
     pub layer: RuleSource,
     pub rules: Vec<UserRule>,
+}
+
+#[cfg(feature = "disk")]
+impl UserRules {
+    pub(crate) fn find_real_places(&mut self, home: &str, real: impl Fn(&str) -> Option<String>) {
+        for rule in &mut self.rules {
+            if rule.target == RuleTarget::Path && rule.decision >= Decision::RequireApproval {
+                rule.real_glob = absolute_from(&rule.glob, home).and_then(|abs| real(&abs));
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -95,6 +108,17 @@ fn glob_regex(glob: &str, target: RuleTarget) -> Result<Regex, String> {
 }
 
 fn glob_regex_case(glob: &str, target: RuleTarget, any_case: bool) -> Result<Regex, String> {
+    glob_regex_with(glob, target, any_case, "[^/]")
+}
+
+const ONE_LETTER_AND_ITS_MARKS: &str = r"[^/]\p{M}*";
+
+fn glob_regex_with(
+    glob: &str,
+    target: RuleTarget,
+    any_case: bool,
+    one_letter: &str,
+) -> Result<Regex, String> {
     let command = target == RuleTarget::Command;
     let mut body = String::new();
     let chars: Vec<char> = glob.chars().collect();
@@ -114,7 +138,7 @@ fn glob_regex_case(glob: &str, target: RuleTarget, any_case: bool) -> Result<Reg
                 i += 1;
             }
             '?' => {
-                body.push_str(if command { "." } else { "[^/]" });
+                body.push_str(if command { "." } else { one_letter });
                 i += 1;
             }
             c => {
@@ -142,6 +166,10 @@ fn windows_glob(glob: &str) -> String {
     } else {
         g
     }
+}
+
+pub fn parse_for_this_system(text: &str, layer: RuleSource) -> Result<UserRules, Vec<LineError>> {
+    parse(text, layer, PathStyle::of_this_system().is_windows())
 }
 
 pub fn parse(text: &str, layer: RuleSource, windows: bool) -> Result<UserRules, Vec<LineError>> {
@@ -199,6 +227,7 @@ pub fn parse(text: &str, layer: RuleSource, windows: bool) -> Result<UserRules, 
                 decision,
                 target,
                 glob,
+                real_glob: None,
                 re,
                 re_exact,
             }),
@@ -451,21 +480,52 @@ fn user_rule_matches(
         }
         RuleTarget::Path if is_url => false,
         RuleTarget::Path => {
-            if rule.glob.starts_with('/') || rule.glob.starts_with('~') {
-                let abs = match rule.glob.strip_prefix('~') {
-                    Some(rest) => format!("{}{rest}", ws.home),
-                    None => rule.glob.clone(),
-                };
-                glob_regex(&abs, RuleTarget::Path).is_ok_and(|re| re.is_match(canonical))
+            let any_case = any_case_for(rule, ws);
+            let absolute = absolute_globs(rule, ws);
+            let as_written = if !absolute.is_empty() {
+                absolute.iter().any(|abs| {
+                    glob_regex_case(abs, RuleTarget::Path, any_case)
+                        .is_ok_and(|re| re.is_match(canonical))
+                })
             } else {
+                let re = if any_case { &rule.re } else { &rule.re_exact };
                 match ws.relative(canonical) {
-                    Some(rel) => rule.re.is_match(rel),
-                    None => {
-                        rule.decision >= Decision::RequireApproval && rule.re.is_match(canonical)
-                    }
+                    Some(rel) => re.is_match(rel),
+                    None => rule.decision >= Decision::RequireApproval && re.is_match(canonical),
                 }
-            }
+            };
+            as_written || names_the_same_on_macos(rule, ws, canonical)
         }
+    }
+}
+
+fn names_the_same_on_macos(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
+    if ws.paths != PathStyle::MacOs || rule.decision < Decision::RequireApproval {
+        return false;
+    }
+    let absolute = absolute_globs(rule, ws);
+    if absolute.is_empty() {
+        return same_name(&rule.glob, ws.relative(canonical).unwrap_or(canonical));
+    }
+    absolute.iter().any(|abs| same_name(abs, canonical))
+}
+
+fn same_name(glob: &str, path: &str) -> bool {
+    !(glob.is_ascii() && path.is_ascii())
+        && glob_regex_with(
+            &same_name_key(glob),
+            RuleTarget::Path,
+            true,
+            ONE_LETTER_AND_ITS_MARKS,
+        )
+        .is_ok_and(|re| re.is_match(&same_name_key(path)))
+}
+
+fn compared(ws: &Workspace, text: &str) -> String {
+    if ws.paths == PathStyle::MacOs {
+        same_name_key(text)
+    } else {
+        text.to_lowercase()
     }
 }
 
@@ -525,33 +585,43 @@ fn names_git(glob: &str) -> bool {
         || lower.starts_with("git*")
 }
 
-fn glob_base(glob: &str) -> &str {
+pub(crate) fn glob_base(glob: &str) -> &str {
     let literal = glob.find(['*', '?']).map_or(glob, |at| &glob[..at]);
     literal.rfind('/').map_or("", |at| &glob[..=at])
 }
 
-fn absolute_glob(rule: &UserRule, ws: &Workspace) -> Option<String> {
-    match rule.glob.strip_prefix('~') {
-        Some(rest) => Some(format!("{}{rest}", ws.home)),
-        None => rule.glob.starts_with('/').then(|| rule.glob.clone()),
+fn absolute_from(glob: &str, home: &str) -> Option<String> {
+    match glob.strip_prefix('~') {
+        Some(rest) => Some(format!("{home}{rest}")),
+        None => glob.starts_with('/').then(|| glob.to_owned()),
     }
+}
+
+fn absolute_glob(rule: &UserRule, ws: &Workspace) -> Option<String> {
+    absolute_from(&rule.glob, &ws.home)
+}
+
+fn absolute_globs(rule: &UserRule, ws: &Workspace) -> Vec<String> {
+    absolute_glob(rule, ws)
+        .into_iter()
+        .chain(rule.real_glob.clone())
+        .collect()
 }
 
 fn holds_workspace(ws: &Workspace, canonical: &str) -> bool {
     let folder = format!("{}/", canonical.trim_end_matches('/'));
     (ws.contains(canonical) && ws.relative(canonical).is_none())
-        || format!("{}/", ws.root)
-            .to_ascii_lowercase()
-            .starts_with(&folder.to_ascii_lowercase())
+        || compared(ws, &format!("{}/", ws.root)).starts_with(&compared(ws, &folder))
 }
 
 fn tree_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
     if holds_workspace(ws, canonical) {
-        let folder = format!("{}/", canonical.trim_end_matches('/')).to_ascii_lowercase();
-        return match absolute_glob(rule, ws) {
-            Some(abs) => glob_base(&abs).to_ascii_lowercase().starts_with(&folder),
-            None => true,
-        };
+        let folder = compared(ws, &format!("{}/", canonical.trim_end_matches('/')));
+        let absolute = absolute_globs(rule, ws);
+        return absolute.is_empty()
+            || absolute
+                .iter()
+                .any(|abs| compared(ws, glob_base(abs)).starts_with(&folder));
     }
     folder_holds(rule, ws, canonical)
 }
@@ -570,10 +640,19 @@ fn loosening_covers(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
         ws.relative(canonical)
     };
     place.is_some_and(|p| {
-        format!("{}/", p.trim_end_matches('/'))
-            .to_ascii_lowercase()
-            .starts_with(&base.to_ascii_lowercase())
+        let folder = format!("{}/", p.trim_end_matches('/'));
+        if any_case_for(rule, ws) {
+            folder
+                .to_ascii_lowercase()
+                .starts_with(&base.to_ascii_lowercase())
+        } else {
+            folder.starts_with(base)
+        }
     })
+}
+
+fn any_case_for(rule: &UserRule, ws: &Workspace) -> bool {
+    rule.decision >= Decision::RequireApproval || !ws.paths.tells_case_apart()
 }
 
 fn folder_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
@@ -581,22 +660,20 @@ fn folder_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
         return false;
     }
     let folder = format!("{}/", canonical.trim_end_matches('/'));
-    match absolute_glob(rule, ws) {
-        Some(abs) => {
-            let base = glob_base(&abs).to_ascii_lowercase();
-            base.len() > 1 && base.starts_with(&folder.to_ascii_lowercase())
-        }
-        None => {
-            let Some(rel) = ws.relative(canonical) else {
-                return false;
-            };
-            let folder = format!("{}/", rel.trim_end_matches('/'));
-            rule.re.is_match(&folder)
-                || glob_base(&rule.glob)
-                    .to_ascii_lowercase()
-                    .starts_with(&folder.to_ascii_lowercase())
-        }
+    let absolute = absolute_globs(rule, ws);
+    if !absolute.is_empty() {
+        return absolute.iter().any(|abs| {
+            let base = compared(ws, glob_base(abs));
+            base.len() > 1 && base.starts_with(&compared(ws, &folder))
+        });
     }
+    let Some(rel) = ws.relative(canonical) else {
+        return false;
+    };
+    let folder = format!("{}/", rel.trim_end_matches('/'));
+    rule.re.is_match(&folder)
+        || ws.paths == PathStyle::MacOs && same_name(&rule.glob, &folder)
+        || compared(ws, glob_base(&rule.glob)).starts_with(&compared(ws, &folder))
 }
 
 fn folder_rule_for<'a>(
@@ -2496,7 +2573,11 @@ fn copy_rule_for<'a>(
                     && absolute_glob(r, ws).is_none()
                     && !r.glob.starts_with("**/")
             })
-            .find(|r| tails.iter().any(|tail| r.re.is_match(tail)))
+            .find(|r| {
+                tails.iter().any(|tail| {
+                    r.re.is_match(tail) || ws.paths == PathStyle::MacOs && same_name(&r.glob, tail)
+                })
+            })
             .map(|r| (layer.layer, r))
     })
 }
@@ -2523,7 +2604,10 @@ fn argument_rule_hit<'a>(
         return None;
     }
     let folders = directory_options(action).unwrap_or_default();
-    let mut words: Vec<String> = argument_files(action).into_iter().map(|(w, _)| w).collect();
+    let mut words: Vec<String> = argument_files(action, ws.paths)
+        .into_iter()
+        .map(|(w, _)| w)
+        .collect();
     for word in plain_arguments(action)
         .into_iter()
         .chain(folders.iter().cloned())
@@ -2787,6 +2871,29 @@ fn layered(
     file_tool: bool,
 ) -> AgentVerdict {
     let canonical = canonicalize(target, ws);
+    let read_as = |path: &str| {
+        layered_for(
+            (ws, layers, forms),
+            (path, canonical.is_url),
+            built_in.clone(),
+            ids,
+            file_tool,
+        )
+    };
+    let decoded = read_as(&canonical.path);
+    match canonical.as_written.as_deref().map(read_as) {
+        Some(written) if written.decision > decoded.decision => written,
+        _ => decoded,
+    }
+}
+
+fn layered_for(
+    (ws, layers, forms): (&Workspace, &[&UserRules], &CommandForms),
+    (path, is_url): (&str, bool),
+    built_in: AgentVerdict,
+    ids: &[String],
+    file_tool: bool,
+) -> AgentVerdict {
     let hit = layers.iter().find_map(|layer| {
         layer
             .rules
@@ -2795,7 +2902,7 @@ fn layered(
                 RuleTarget::Command => !file_tool,
                 RuleTarget::Path => file_tool || r.decision >= Decision::RequireApproval,
             })
-            .find(|r| user_rule_matches(r, ws, forms, &canonical.path, canonical.is_url))
+            .find(|r| user_rule_matches(r, ws, forms, path, is_url))
             .map(|r| (layer.layer, r))
     });
     let Some((layer, rule)) = hit else {
@@ -3562,11 +3669,163 @@ mod tests {
     }
 
     fn decide(ws: &Workspace, text: &str, action: &str, target: &str) -> AgentVerdict {
-        let u = user(text, ws.windows);
+        let u = user(text, ws.paths.is_windows());
         evaluate_layers(rules(), ws, &[&u], action, target)
     }
 
     const SAMPLE: &str = "# Try a scenario after editing these\nDENY **/*.sqlite\nASK cmd:npm publish*\nAUDIT src/auth/**\nALLOW tests/**\n";
+
+    #[test]
+    fn agp_8_a_name_with_a_typographic_dash_is_compared_as_it_is_written() {
+        let ws = win();
+        for dash in ['\u{2013}', '\u{2014}', '\u{2015}'] {
+            for (rule, command) in [
+                (
+                    format!("DENY notes{dash}2024.txt"),
+                    format!("cat notes{dash}2024.txt"),
+                ),
+                (
+                    format!("DENY notes{dash}2024.txt"),
+                    format!("Get-Content {dash}Path notes{dash}2024.txt"),
+                ),
+                (
+                    format!("DENY notes{dash}2024.txt"),
+                    format!("cat \"notes{dash}2024.txt\""),
+                ),
+                (
+                    format!("DENY {dash}notes.txt"),
+                    format!("cat {dash}notes.txt"),
+                ),
+                (
+                    format!("DENY my{dash}data/**"),
+                    format!("cat my{dash}data/a.txt"),
+                ),
+            ] {
+                let v = decide(&ws, &rule, &command, ".");
+                assert!(
+                    v.decision >= Decision::RequireApproval,
+                    "{rule} · {command}: {v:?}"
+                );
+                let plain = decide(&ws, "DENY other.txt", &command, ".");
+                assert!(
+                    plain.decision < Decision::RequireApproval,
+                    "{command}: {plain:?}"
+                );
+            }
+            let ascii = decide(
+                &ws,
+                "DENY notes-2024.txt",
+                &format!("cat notes{dash}2024.txt"),
+                ".",
+            );
+            assert!(ascii.decision >= Decision::RequireApproval, "{ascii:?}");
+        }
+    }
+
+    #[test]
+    fn agp_8_a_rule_covers_a_name_with_percent_signs_in_both_readings() {
+        for ws in [demo(), win()] {
+            let read = |rule: &str, target: &str| decide(&ws, rule, "read_file", target).decision;
+            for target in ["data%20old/x.txt", "./data%20old/x.txt"] {
+                assert_eq!(read("DENY data%20old/**", target), Decision::Deny);
+                assert_eq!(read("DENY data old/**", target), Decision::Deny);
+                assert_eq!(read("ASK data%20old/**", target), Decision::RequireApproval);
+                assert_eq!(read("DENY other/**", target), Decision::Allow);
+            }
+            assert_eq!(
+                read("DENY data%20old/**", "data old/x.txt"),
+                Decision::Allow
+            );
+            assert_eq!(read("DENY 100%.txt", "100%.txt"), Decision::Deny);
+        }
+    }
+
+    #[test]
+    fn plat_4_a_rule_covers_every_spelling_macos_takes_for_the_same_name() {
+        let text = "DENY stra\u{df}e/**\nDENY /work/app/\u{fb01}nal/**\nDENY priv\u{e9}/**\nALLOW fa\u{df}/**\nDENY caf?.txt\n";
+        let mine = parse(text, RuleSource::User, false).unwrap();
+        let mac = Workspace::macos("/work/app", "/Users/dev").unwrap();
+        let linux = Workspace::linux("/work/app", "/home/dev").unwrap();
+        let decide = |ws: &Workspace, action: &str, target: &str| {
+            evaluate_layers(rules(), ws, &[&mine], action, target).decision
+        };
+        for target in [
+            "STRASSE/x",
+            "stra\u{1e9e}e/x",
+            "\u{17f}trasse/x",
+            "FINAL/x",
+            "cafe\u{301}.txt",
+        ] {
+            assert_eq!(
+                decide(&mac, "write_file", target),
+                Decision::Deny,
+                "{target}"
+            );
+            let command = format!("cat {target}");
+            let v = evaluate_layers(rules(), &mac, &[&mine], &command, ".");
+            assert!(v.rule_id.starts_with("CUSTOM-L"), "{command}: {v:?}");
+        }
+        let v = evaluate_layers(rules(), &mac, &[&mine], "rg x STRASSE", ".");
+        assert_eq!(v.rule_id, "CUSTOM-L1", "{v:?}");
+        assert_eq!(
+            decide(&mac, "write_file", "fass/x"),
+            Decision::AllowWithAudit
+        );
+        for target in ["STRASSE/x", "FINAL/x"] {
+            assert!(decide(&linux, "write_file", target) < Decision::RequireApproval);
+        }
+        if cfg!(target_os = "macos") {
+            for target in ["prive\u{301}/x", "PRIVE\u{301}/x"] {
+                assert_eq!(
+                    decide(&mac, "write_file", target),
+                    Decision::Deny,
+                    "{target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn agp_8_a_folder_rule_ignores_the_case_of_letters_outside_ascii() {
+        let mine = parse("DENY \u{e9}t\u{e9}/deep/**\n", RuleSource::User, true).unwrap();
+        let ws = Workspace::windows("C:\\work\\app", "C:\\Users\\dev").unwrap();
+        for command in [
+            "mklink /D j \u{e9}t\u{e9}",
+            "mklink /D j \u{c9}T\u{c9}",
+            "gzip -r \u{c9}T\u{c9}",
+            "gzip -r C:/WORK/app/\u{c9}t\u{e9}",
+        ] {
+            let v = evaluate_layers(rules(), &ws, &[&mine], command, ".");
+            assert_eq!(v.rule_id, "CUSTOM-L1", "{command}: {v:?}");
+        }
+        let v = evaluate_layers(rules(), &ws, &[&mine], "mklink /D j other", ".");
+        assert!(!v.rule_id.starts_with("CUSTOM"), "{v:?}");
+    }
+
+    #[test]
+    fn plat_4_a_rule_that_loosens_covers_only_its_own_spelling_on_linux() {
+        let text = "ALLOW Data/**\nALLOW /work/app/Open/**\nALLOW ~/Shared/**\nDENY data/**\nDENY /work/app/open/**\nDENY ~/shared/**\nDENY Private/**\n";
+        let mine = parse(text, RuleSource::User, false).unwrap();
+        let linux = Workspace::linux("/work/app", "/home/dev").unwrap();
+        let decide = |ws: &Workspace, target: &str| {
+            evaluate_layers(rules(), ws, &[&mine], "write_file", target).decision
+        };
+        for (target, want) in [
+            ("Data/x", Decision::Allow),
+            ("data/x", Decision::Deny),
+            ("DATA/x", Decision::Deny),
+            ("Open/x", Decision::Allow),
+            ("open/x", Decision::Deny),
+            ("/home/dev/Shared/x", Decision::Allow),
+            ("/home/dev/shared/x", Decision::Deny),
+            ("Private/x", Decision::Deny),
+            ("private/x", Decision::Deny),
+        ] {
+            assert_eq!(decide(&linux, target), want, "{target}");
+        }
+        let mac = Workspace::macos("/work/app", "/Users/dev").unwrap();
+        assert_eq!(decide(&mac, "data/x"), Decision::Allow);
+    }
 
     #[test]
     fn agp_8_website_sample_rules_decide_before_the_built_in_ones() {

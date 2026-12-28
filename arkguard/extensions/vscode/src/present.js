@@ -182,9 +182,27 @@ function uncheckedLines(report) {
   return { all: lines, now: lines.filter((line) => !general(line)), never: lines.filter(general) };
 }
 
-function notCheckedText(outcome) {
+function saysHowMany(text) {
+  return / parts? (?:was|were) not checked this time/.test(text);
+}
+
+function notCheckedText(outcome, before = "") {
   const { now } = uncheckedLines(outcome.report);
-  return now.length > 0 ? ` Not checked this time: ${now.length}, listed in the ArkadianGuard output.` : "";
+  if (now.length === 0) {
+    return "";
+  }
+  return saysHowMany(before)
+    ? " What was not checked is listed in the ArkadianGuard output."
+    : ` Not checked this time: ${now.length}, listed in the ArkadianGuard output.`;
+}
+
+function notCheckedFirst(outcome) {
+  return uncheckedLines(outcome.report).now.length > 0 && outcome.report.verdict.color !== "red" ? "Not everything was checked · " : "";
+}
+
+function resultLine(verdict, summary, unread) {
+  const left = unread > 0 && !saysHowMany(summary) ? ` · not checked this time: ${unread}, listed above` : "";
+  return `  result: ${verdict.color.toUpperCase()} — ${summary}${left}`;
 }
 
 function verdictText(outcome, critical) {
@@ -298,12 +316,13 @@ function checkLines(folder, snapshotId, outcome, places) {
     };
   };
   const unchanged = nothingChanged(outcome);
+  const summary = summaryWords(verdict, waitingReasons(verdict, critical), unread.now.length);
   const lines = [`Check of ${folder} since snapshot ${snapshotId}`, `  changes expected: ${places}`, `  ${report.release_status}`];
   if (unchanged) {
     lines.push("  result: no change found in the files it can read, so there was nothing to check");
   } else {
     lines.push(
-      `  verdict: ${verdict.color.toUpperCase()} — ${summaryWords(verdict, waitingReasons(verdict, critical), unread.now.length)}`,
+      `  verdict: ${verdict.color.toUpperCase()} — ${summary}`,
       `  changed: ${plural(report.change_set.files, "file")}, +${report.change_set.lines_added} -${report.change_set.lines_removed} lines${report.change_set.incomplete ? " (incomplete: some changes may be missing)" : ""}`,
       verdict.reasons.length === 0 ? "  reasons: none" : `  reasons (${verdict.reasons.length}):`,
     );
@@ -335,7 +354,7 @@ function checkLines(folder, snapshotId, outcome, places) {
     lines.push("  hint: if a change outside the expected places was meant, run the check again and name that place too, for a moved file both places");
   }
   if (!unchanged) {
-    lines.push(`  ${report.disclaimer}`);
+    lines.push(`  ${report.disclaimer}`, resultLine(verdict, summary, unread.now.length));
   }
   return lines;
 }
@@ -355,6 +374,7 @@ module.exports = {
   confirmable,
   criticalText,
   notCheckedText,
+  notCheckedFirst,
   secretHint,
   notKeptText,
   warningText,

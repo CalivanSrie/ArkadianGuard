@@ -15,6 +15,7 @@ The short version is in the [main README](../README.md). These parts work in the
 
 - 25 secret patterns, 5 personal-data patterns and 7 patterns for machine and network identifiers (IP addresses, computer and host names, user names, home folders), plus 14 rules for sensitive file names such as `.env` files, private keys and cloud credentials
 - Finds secrets by **label and key name** as well, including loosely typed labels, look-alike spellings and Thai labels
+- Finds them behind terminal colours, written escapes such as `\n` and `%22`, and letters of another script, and when invisible characters or PowerShell's own line wrapping split them
 - Replaces each secret with a numbered placeholder such as `[[ARKGUARD:<kind>:<n>]]`; within one text, the same value gets the same number
 - Finds passwords **without quotes** in text and settings files too, such as `password=hunter2` in a `.txt`, `.md`, `.yaml` or `.json` file. In source code, where that is usually a variable, it looks for quoted values
 - Never writes detected secret values into logs, reports or ArkadianVault; where a file with a secret has to be recognised later, only a keyed fingerprint of it is kept

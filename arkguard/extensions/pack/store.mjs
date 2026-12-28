@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { PACKAGE_FILES, RELEASE_REPO, checkFileList } from "./file-lists.mjs";
-import { DEFAULT_PARTS, PLATFORM, REPO_ROOT, checkNoLocalData, checkSource, pluginFiles, readParts, sourceState, vscodeFiles } from "./pack.mjs";
+import { DEFAULT_PARTS, PLATFORM, REPO_ROOT, SCAN_ONLY, checkNoLocalData, checkSource, pluginFiles, readParts, sourceState, vscodeFiles } from "./pack.mjs";
 import { unzip } from "./unzip.mjs";
 import { zip } from "./zip.mjs";
 
@@ -29,13 +29,13 @@ export function storeVersion(version) {
   return found[1];
 }
 
-async function runVsce(stage, out) {
+async function runVsce(stage, out, target) {
   const wanted = JSON.parse(await readFile(path.join(VSCE_FOLDER, "package.json"), "utf8")).devDependencies["@vscode/vsce"];
   const found = await readFile(path.join(path.dirname(VSCE_ENTRY), "package.json"), "utf8").then((text) => JSON.parse(text).version, () => null);
   if (found !== wanted) {
     throw new Error(`vsce ${wanted} was not found in ${VSCE_FOLDER} (found: ${found ?? "nothing"}); install it there with: npm ci --ignore-scripts`);
   }
-  const args = [VSCE_ENTRY, "package", "--target", PLATFORM, "--pre-release", "--no-dependencies", "--allow-missing-repository", "--out", out];
+  const args = [VSCE_ENTRY, "package", ...(target === null ? [] : ["--target", target]), "--pre-release", "--no-dependencies", "--allow-missing-repository", "--out", out];
   await promisify(execFile)(process.execPath, args, { cwd: stage, env: { ...process.env, SOURCE_DATE_EPOCH: FIXED_TIME }, windowsHide: true, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 }).catch((error) => {
     throw new Error(`vsce made no package:\n${error.stdout ?? ""}${error.stderr ?? error.message}`);
   });
@@ -44,12 +44,12 @@ async function runVsce(stage, out) {
 const readmeName = (text) => text.replaceAll("extension/readme.md", "extension/README.md");
 const plain = (bytes) => readmeName(bytes.toString("utf8")).replaceAll("&apos;", "&#39;").replace(/[ \t\r\n]*(\/?>|<)[ \t\r\n]*/g, "$1").trim();
 
-export function checkStorePackage(name, made, expected) {
+export function checkStorePackage(name, made, expected, listed = PACKAGE_FILES.vscode) {
   const files = new Map([...made].map(([file, bytes]) => [readmeName(file), bytes]));
   if (files.size !== made.size) {
     throw new Error(`${name} holds the README twice, so nothing was kept`);
   }
-  checkFileList(name, [...files.keys()].map((file) => ({ name: file })), PACKAGE_FILES.vscode);
+  checkFileList(name, [...files.keys()].map((file) => ({ name: file })), listed);
   const readme = [...made.keys()].find((file) => readmeName(file) === "extension/README.md");
   if (readme !== undefined && !made.get("extension.vsixmanifest").includes(`Path="${readme}"`)) {
     throw new Error(`${name} does not describe the extension as expected: its page text is ${readme}`);
@@ -66,8 +66,8 @@ export function checkStorePackage(name, made, expected) {
   }
 }
 
-async function editorPackage(read, version, file, run, computer) {
-  const expected = (await vscodeFiles(read, storeVersion(version))).files;
+async function editorPackage(read, version, file, run, computer, target, listed) {
+  const expected = (await vscodeFiles(read, storeVersion(version), target)).files;
   if (!expected.find((item) => item.name === "extension/README.md").bytes.includes(`\`${version}\``)) {
     throw new Error(`the README of the editor extension does not name ${version}, and the store page has to (REL-2)`);
   }
@@ -81,10 +81,10 @@ async function editorPackage(read, version, file, run, computer) {
       await writeFile(place, item.bytes);
     }
     const out = path.join(work, "made.vsix");
-    await run(stage, out);
+    await run(stage, out, target);
     const bytes = await readFile(out);
     const made = unzip(bytes);
-    checkStorePackage(file, made, expected);
+    checkStorePackage(file, made, expected, listed);
     checkNoLocalData(file, [...made].map(([name, body]) => ({ name, bytes: body })), computer);
     return bytes;
   } finally {
@@ -142,10 +142,12 @@ export async function packStore({ parts = DEFAULT_PARTS, out = DEFAULT_STORE_OUT
   checkNoLocalData(zipName, made.files, computer);
   checkFileList(zipName, made.files, PACKAGE_FILES.plugin);
   const editorName = `arkadianguard-vscode-${version}-${PLATFORM}-store.vsix`;
-  const editor = await editorPackage(read, version, editorName, run, computer);
+  const editor = await editorPackage(read, version, editorName, run, computer, PLATFORM, PACKAGE_FILES.vscode);
+  const scanName = `arkadianguard-vscode-${version}-${SCAN_ONLY}-store.vsix`;
+  const scan = await editorPackage(read, version, scanName, run, computer, null, PACKAGE_FILES.vscodeScan);
   const plugin = zip(made.files);
   const catalog = Buffer.from(`${JSON.stringify(marketplace(version, zipName, sha256(plugin)), null, 2)}\n`);
-  const packages = Object.entries({ [editorName]: editor, [`${RELEASE_FOLDER}/${zipName}`]: plugin, "marketplace.json": catalog }).map(([file, bytes]) => ({ file, bytes, sha256: sha256(bytes) }));
+  const packages = Object.entries({ [editorName]: editor, [`${RELEASE_FOLDER}/${zipName}`]: plugin, "marketplace.json": catalog, [scanName]: scan }).map(([file, bytes]) => ({ file, bytes, sha256: sha256(bytes) }));
   try {
     await mkdir(path.join(out, RELEASE_FOLDER), { recursive: true });
     for (const item of packages) {
