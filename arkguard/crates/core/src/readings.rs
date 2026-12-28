@@ -4,9 +4,8 @@ use std::sync::OnceLock;
 const TERMINAL_CODE: &str =
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)?|[ -/]*[0-~])";
 const WRITTEN_CODE: &str = r"\\(?:e|033|x1[bB]|u001[bB]|u\{1[bB]\})\[[0-9;]*[A-Za-z]";
-const UNSEEN: &str = r"[\x{ad}\x{180e}\x{200b}-\x{200f}\x{202a}-\x{202e}\x{2060}-\x{206f}\x{feff}]";
-const WRITTEN_UNSEEN: &str =
-    r"\\u(?:00[aA][dD]|180[eE]|200[b-fB-F]|202[a-eA-E]|206[0-9a-fA-F]|[fF][eE][fF][fF])";
+const UNSEEN: &str = r"[\p{Cf}\p{Default_Ignorable_Code_Point}]+";
+const WRITTEN_UNSEEN: &str = r"(?i:\\u(?:00ad|034f|115f|1160|17b[45]|180[b-f]|200[b-f]|202[a-e]|206[0-9a-f]|3164|fe0[0-9a-f]|feff|ffa0|db40\\ud[cd][0-9a-f]{2}))";
 const TYPED_OVER: &str = r"[^\r\n\x00\x08]\x08";
 const WRITTEN_ESCAPE: &str = r"\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[0-7]{3}|[abefnrtv])";
 const URL_ESCAPE: &str = r"%[0-9A-Fa-f]{2}";
@@ -92,12 +91,20 @@ pub(crate) fn without_unseen_parts(text: &str) -> Option<Reading> {
         format!(r"{TERMINAL_CODE}|{WRITTEN_CODE}|{UNSEEN}|{WRITTEN_UNSEEN}|{TYPED_OVER}|\x00")
     })?;
     let nul = |at: Option<usize>| at.and_then(|at| text.as_bytes().get(at)) == Some(&0);
+    let shown = |c: Option<char>| c.is_some_and(|c| c.is_ascii() && !c.is_whitespace());
     let mut out = Reading::new();
     let mut from = 0;
     for part in parts.find_iter(text) {
         let (start, end) = (part.start(), part.end());
-        let wide = nul(start.checked_sub(2)) || nul(Some(start + 2));
-        if part.as_str() == "\0" && !wide {
+        let splits_a_word = if part.as_str() == "\0" {
+            nul(start.checked_sub(2)) || nul(Some(start + 2))
+        } else if part.as_str().starts_with(|c: char| !c.is_ascii()) {
+            part.as_str().contains('\u{8}')
+                || (shown(text[..start].chars().next_back()) && shown(text[end..].chars().next()))
+        } else {
+            true
+        };
+        if !splits_a_word {
             continue;
         }
         out.copy(&text[from..start], from);
@@ -320,6 +327,8 @@ mod tests {
             ("_\u{8}n_\u{8}o", "no"),
             ("a\u{200b}b\u{ad}c\u{feff}d\u{2066}e", "abcde"),
             ("a\\u200Bb\\u00adc", "abc"),
+            ("a\u{fe0f}\u{34f}b\u{3164}c\u{e0041}d\u{180b}e", "abcde"),
+            ("a\\uFE0Fb\\udb40\\udc41c", "abc"),
         ] {
             assert_eq!(without_unseen_parts(text).unwrap().text, read, "{text:?}");
         }
@@ -327,6 +336,9 @@ mod tests {
             "TOKEN=one\0PATH=/usr/bin\0LANG=C\0",
             "src/a.rs\0src/b.rs\0",
             "a\\u0041b",
+            "\u{feff}first line",
+            "done \u{2714}\u{fe0f} and \u{26a0}\u{fe0f}: a warning",
+            "\u{1f469}\u{200d}\u{1f4bb} x",
         ] {
             assert!(without_unseen_parts(text).is_none(), "{text:?}");
         }

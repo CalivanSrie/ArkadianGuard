@@ -346,7 +346,7 @@ test("brw_20 Perplexity: with text in the box every button is checked first and 
 test("brw_21 on every site invisible marks are dropped before the scan, so a secret split by one is still found", async () => {
   const split = "deploy key AKIAARKG\u200bUARD\u00adFAKE\u20600001 now";
   const joined = "deploy key AKIAARKGUARDFAKE0001 now";
-  assert.equal((await engine.scan(split, "report")).findings.length, 0);
+  assert.ok((await engine.scan(split, "report")).findings.length > 0);
   assert.ok((await engine.scan(joined, "report")).findings.length > 0);
   for (const id of Object.keys(fixtures)) {
     const adapter = await adapterFor(id);

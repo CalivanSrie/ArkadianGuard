@@ -366,6 +366,7 @@ impl SecretRules {
                 if let Some(over) = over {
                     (f.start, f.end) = over.range_in_text(f.start, f.end);
                 }
+                (f.start, f.end) = whole_letters(text, f.start, f.end);
                 f
             }));
         }
@@ -379,6 +380,7 @@ impl SecretRules {
                 }
                 let first = view.place_in_text(s);
                 let (start, end) = reading.range_in_text(first, first + (e - s));
+                let (start, end) = whole_letters(text, start, end);
                 more.push(ContentFinding {
                     rule_id: rule_id.to_owned(),
                     category: Category::Secret,
@@ -656,6 +658,13 @@ impl SecretRules {
         }
         ids
     }
+}
+
+fn whole_letters(text: &str, start: usize, end: usize) -> (usize, usize) {
+    (
+        text.floor_char_boundary(start),
+        text.ceil_char_boundary(end),
+    )
 }
 
 fn sort_findings(findings: &mut [ContentFinding]) {
@@ -1377,6 +1386,12 @@ mod tests {
                 "\u{feff}",
                 "\u{200e}",
                 "\u{202c}",
+                "\u{fe0f}",
+                "\u{34f}",
+                "\u{3164}",
+                "\u{180b}",
+                "\u{e0041}",
+                "\u{200b}\u{200c}\u{fe0f}",
                 "\\u200b",
                 "\\u00AD",
                 "\\uFEFF",
