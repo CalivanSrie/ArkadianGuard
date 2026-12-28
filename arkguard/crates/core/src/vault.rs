@@ -1,9 +1,10 @@
 use crate::digest::hmac_sha256_hex;
-use arkguard_winsec::WinSecError;
+use arkguard_winsec::{Refusal, WinSecError};
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 #[cfg(any(unix, test))]
 mod file_key;
@@ -11,6 +12,9 @@ mod file_key;
 pub const LAYOUT_DIR: &str = "v2";
 pub const LEGACY_PLAIN_DIR: &str = "workspaces";
 const KEY_FILE: &str = "vault.key";
+#[cfg(unix)]
+const ID_FILE: &str = "vault.keyid";
+const FILE_KEY_HEAD: &[u8] = b"AGVKEY1\n";
 const KEY_LEN: usize = 32;
 const KEY_READ_TRIES: u32 = 40;
 const KEY_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
@@ -60,15 +64,11 @@ impl fmt::Display for VaultError {
             ),
             VaultError::KeyUnreadable { detail } if !cfg!(windows) => write!(
                 f,
-                "cannot use the vault key (vault/v2/vault.key): {detail} — it must be an ordinary file of your own that nobody else may open (chmod 600) · nothing was changed"
-            ),
-            VaultError::KeyEmpty if !cfg!(windows) => write!(
-                f,
-                "the vault key file (vault/v2/vault.key) is empty · no new key is written over it · if no other ArkadianGuard program is running, move this file away (a key that was never written is used by no snapshot, so nothing is lost)"
+                "cannot use the vault key (vault/v2/vault.key): {detail} · nothing was changed"
             ),
             VaultError::NotPrivate { detail } if !cfg!(windows) => write!(
                 f,
-                "the vault folder cannot be limited to your user ({detail}) — nothing is stored in it until it can (a drive without file permissions, such as FAT/exFAT or some network shares, cannot hold the vault)"
+                "the vault cannot be limited to your user: {detail} · nothing is stored in it until it can"
             ),
             VaultError::KeyMissing => write!(
                 f,
@@ -104,10 +104,11 @@ fn io_error(err: io::Error) -> VaultError {
 
 #[cfg(windows)]
 mod keeper {
-    use super::{KEY_LEN, Purpose, VaultError};
+    use super::{FILE_KEY_HEAD, KEY_FILE, KEY_LEN, Key, Purpose, VaultError, io_error};
     use arkguard_winsec::WinSecError;
     use std::io;
     use std::path::Path;
+    use zeroize::Zeroizing;
 
     const KEY_ENTROPY: &[u8] = b"ArkadianGuard/vault/key/v2";
 
@@ -120,31 +121,47 @@ mod keeper {
         }
     }
 
-    pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
-        std::fs::read(path)
+    pub(super) fn read(root: &Path) -> Result<Option<Vec<u8>>, VaultError> {
+        match std::fs::read(root.join(KEY_FILE)) {
+            Ok(kept) => Ok(Some(kept)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(io_error(err)),
+        }
     }
 
-    pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        crate::fsutil::write_new(path, bytes)
+    pub(super) fn write_new(root: &Path, key: &[u8; KEY_LEN]) -> Result<bool, VaultError> {
+        let wrapped = arkguard_winsec::protect(key, KEY_ENTROPY).map_err(crypto_error)?;
+        match crate::fsutil::write_new(&root.join(KEY_FILE), &wrapped) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(io_error(err)),
+        }
     }
 
-    pub(super) fn to_file(key: &[u8; KEY_LEN]) -> Result<Vec<u8>, VaultError> {
-        arkguard_winsec::protect(key, KEY_ENTROPY).map_err(crypto_error)
-    }
-
-    pub(super) fn from_file(wrapped: &[u8]) -> Result<[u8; KEY_LEN], VaultError> {
+    pub(super) fn from_file(wrapped: &[u8]) -> Result<Key, VaultError> {
+        if wrapped.starts_with(FILE_KEY_HEAD) {
+            return Err(VaultError::KeyUnreadable {
+                detail: "it was made on Linux or macOS and opens only there".to_owned(),
+            });
+        }
         let bytes = arkguard_winsec::unprotect(wrapped, KEY_ENTROPY).map_err(|e| match e {
             WinSecError::Unsupported => VaultError::Unsupported,
             other => VaultError::KeyUnreadable {
                 detail: other.to_string(),
             },
         })?;
+        let bytes = Zeroizing::new(bytes);
         bytes
             .as_slice()
             .try_into()
+            .map(Zeroizing::new)
             .map_err(|_| VaultError::KeyUnreadable {
                 detail: format!("key is {} bytes (must be {KEY_LEN})", bytes.len()),
             })
+    }
+
+    pub(super) fn confirm(_root: &Path, _key: &[u8; KEY_LEN]) -> Result<(), VaultError> {
+        Ok(())
     }
 
     pub(super) fn seal(
@@ -166,39 +183,107 @@ mod keeper {
 
 #[cfg(unix)]
 mod keeper {
-    pub(super) use super::file_key::{from_file, open, seal, to_file};
+    pub(super) use super::file_key::{from_file, open, seal};
+    use super::file_key::{id_of, to_file};
+    use super::{ID_FILE, KEY_FILE, KEY_LEN, KEY_READ_WAIT, VaultError, io_error};
+    use arkguard_winsec::{
+        HALF_MADE_FILE, PrivateError, Refusal, read_private_file, write_new_private_file,
+    };
     use std::io;
     use std::path::Path;
 
-    pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
-        arkguard_winsec::read_private_file(path, super::file_key::FILE_LEN)
+    const MOST: usize = 4096;
+    const CONFIRM_TRIES: u32 = 10;
+
+    fn unreadable(why: Refusal) -> VaultError {
+        let advice = match why {
+            Refusal::OpenToOthers { .. } | Refusal::AccessList => {
+                "someone else may already have read it · to use it anyway, close it to others with `chmod 600` (on macOS also `chmod -N`)"
+            }
+            Refusal::OtherOwner => {
+                "it must be yours · a vault made with sudo belongs to the administrator"
+            }
+            Refusal::OwnersIgnored | Refusal::ParentOpenToAll => {
+                "keep the ArkadianGuard folder where only you can change it"
+            }
+            _ => "put the real file back in its place",
+        };
+        VaultError::KeyUnreadable {
+            detail: format!("{why} · {advice}"),
+        }
     }
 
-    pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let temporary = format!(".arkguard-tmp-{}", crate::fsutil::unique_suffix());
-        arkguard_winsec::write_new_private_file(path, temporary.as_ref(), bytes)
+    fn read_named(root: &Path, name: &str) -> Result<Option<Vec<u8>>, VaultError> {
+        read_private_file(root, name.as_ref(), MOST).map_err(|e| match e {
+            PrivateError::Refused(why) => unreadable(why),
+            PrivateError::Io(err) => io_error(err),
+        })
+    }
+
+    fn write_named(root: &Path, name: &str, bytes: &[u8]) -> Result<bool, VaultError> {
+        let mut chance = [0u8; 12];
+        getrandom::fill(&mut chance).map_err(|e| VaultError::Crypto {
+            detail: format!("cannot generate a random number: {e}"),
+        })?;
+        let temporary = chance.iter().fold(String::from(HALF_MADE_FILE), |name, b| {
+            format!("{name}{b:02x}")
+        });
+        write_new_private_file(root, name.as_ref(), temporary.as_ref(), bytes).map_err(
+            |e| match e {
+                PrivateError::Refused(why) => super::not_private(why),
+                PrivateError::Io(err) => io_error(err),
+            },
+        )
+    }
+
+    pub(super) fn read(root: &Path) -> Result<Option<Vec<u8>>, VaultError> {
+        read_named(root, KEY_FILE)
+    }
+
+    pub(super) fn write_new(root: &Path, key: &[u8; KEY_LEN]) -> Result<bool, VaultError> {
+        match std::fs::remove_file(root.join(ID_FILE)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(io_error(err)),
+            _ => {}
+        }
+        write_named(root, KEY_FILE, &to_file(key)?)
+    }
+
+    pub(super) fn confirm(root: &Path, key: &[u8; KEY_LEN]) -> Result<(), VaultError> {
+        let wanted = id_of(key)?;
+        for _ in 0..CONFIRM_TRIES {
+            match read_named(root, ID_FILE)? {
+                Some(found) if found == wanted => return Ok(()),
+                Some(_) => std::thread::sleep(KEY_READ_WAIT),
+                None => {
+                    write_named(root, ID_FILE, &wanted)?;
+                }
+            }
+        }
+        Err(VaultError::KeyUnreadable {
+            detail: "it is the key of another vault (vault/v2/vault.keyid does not fit it) · put back the key that belongs to this vault"
+                .to_owned(),
+        })
     }
 }
 
 #[cfg(not(any(windows, unix)))]
 mod keeper {
-    use super::{KEY_LEN, Purpose, VaultError};
-    use std::io;
+    use super::{KEY_LEN, Key, Purpose, VaultError};
     use std::path::Path;
 
-    pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
-        std::fs::read(path)
-    }
-
-    pub(super) fn write_new(_: &Path, _: &[u8]) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub(super) fn to_file(_: &[u8; KEY_LEN]) -> Result<Vec<u8>, VaultError> {
+    pub(super) fn read(_: &Path) -> Result<Option<Vec<u8>>, VaultError> {
         Err(VaultError::Unsupported)
     }
 
-    pub(super) fn from_file(_: &[u8]) -> Result<[u8; KEY_LEN], VaultError> {
+    pub(super) fn write_new(_: &Path, _: &[u8; KEY_LEN]) -> Result<bool, VaultError> {
+        Err(VaultError::Unsupported)
+    }
+
+    pub(super) fn from_file(_: &[u8]) -> Result<Key, VaultError> {
+        Err(VaultError::Unsupported)
+    }
+
+    pub(super) fn confirm(_: &Path, _: &[u8; KEY_LEN]) -> Result<(), VaultError> {
         Err(VaultError::Unsupported)
     }
 
@@ -211,22 +296,27 @@ mod keeper {
     }
 }
 
-fn read_error(err: io::Error) -> VaultError {
-    let refused = matches!(
-        err.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData
-    );
-    if cfg!(unix) && refused {
-        return VaultError::KeyUnreadable {
-            detail: err.to_string(),
-        };
+fn not_private(why: Refusal) -> VaultError {
+    let advice = match why {
+        Refusal::OpenToOthers { .. } => {
+            " · a drive that does not keep file permissions, such as FAT/exFAT or some network shares, cannot hold the vault"
+        }
+        Refusal::OtherOwner => " · a vault made with sudo belongs to the administrator",
+        Refusal::OwnersIgnored | Refusal::ParentOpenToAll => {
+            " · keep the ArkadianGuard folder where only you can change it"
+        }
+        _ => "",
+    };
+    VaultError::NotPrivate {
+        detail: format!("{why}{advice}"),
     }
-    io_error(err)
 }
+
+type Key = Zeroizing<[u8; KEY_LEN]>;
 
 #[derive(Clone)]
 pub struct VaultKey {
-    key: [u8; KEY_LEN],
+    key: Key,
 }
 
 impl fmt::Debug for VaultKey {
@@ -238,44 +328,43 @@ impl fmt::Debug for VaultKey {
 impl VaultKey {
     pub fn open_or_create(root: &Path) -> Result<Self, VaultError> {
         make_private(root.parent().unwrap_or(root))?;
-        let path = root.join(KEY_FILE);
-        match keeper::read(&path) {
-            Ok(kept) if kept.is_empty() => Self::read_existing(&path),
-            Ok(kept) => Self::from_kept(&kept),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+        let found = match keeper::read(root)? {
+            Some(kept) if kept.is_empty() => Self::read_existing(root)?,
+            Some(kept) => Self::from_kept(kept)?,
+            None => {
                 if has_data(root)? {
                     return Err(VaultError::KeyMissing);
                 }
                 fs::create_dir_all(root).map_err(io_error)?;
-                let mut key = [0u8; KEY_LEN];
-                getrandom::fill(&mut key).map_err(|e| VaultError::Crypto {
+                let mut key = Key::default();
+                getrandom::fill(key.as_mut_slice()).map_err(|e| VaultError::Crypto {
                     detail: format!("cannot generate a random key: {e}"),
                 })?;
-                match keeper::write_new(&path, &keeper::to_file(&key)?) {
-                    Ok(()) => Ok(VaultKey { key }),
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                        Self::read_existing(&path)
-                    }
-                    Err(err) => Err(io_error(err)),
+                if keeper::write_new(root, &key)? {
+                    VaultKey { key }
+                } else {
+                    Self::read_existing(root)?
                 }
             }
-            Err(err) => Err(read_error(err)),
-        }
+        };
+        keeper::confirm(root, &found.key)?;
+        Ok(found)
     }
 
-    fn read_existing(path: &Path) -> Result<Self, VaultError> {
+    fn read_existing(root: &Path) -> Result<Self, VaultError> {
         for _ in 0..KEY_READ_TRIES {
-            let kept = keeper::read(path).map_err(read_error)?;
-            if !kept.is_empty() {
-                return Self::from_kept(&kept);
+            let kept = keeper::read(root)?
+                .ok_or_else(|| io_error(io::Error::from(io::ErrorKind::NotFound)))?;
+            if !kept.is_empty() || cfg!(unix) {
+                return Self::from_kept(kept);
             }
             std::thread::sleep(KEY_READ_WAIT);
         }
         Err(VaultError::KeyEmpty)
     }
 
-    fn from_kept(kept: &[u8]) -> Result<Self, VaultError> {
-        keeper::from_file(kept).map(|key| VaultKey { key })
+    fn from_kept(kept: Vec<u8>) -> Result<Self, VaultError> {
+        keeper::from_file(&Zeroizing::new(kept)).map(|key| VaultKey { key })
     }
 
     pub fn seal(&self, purpose: Purpose, data: &[u8]) -> Result<Vec<u8>, VaultError> {
@@ -287,14 +376,17 @@ impl VaultKey {
     }
 
     pub fn keyed_id(&self, domain: &str, data: &[u8]) -> String {
-        hmac_sha256_hex(&self.key, &[domain.as_bytes(), data])
+        hmac_sha256_hex(self.key.as_slice(), &[domain.as_bytes(), data])
     }
 }
 
 fn make_private(folder: &Path) -> Result<(), VaultError> {
     fs::create_dir_all(folder).map_err(io_error)?;
-    let not_private = |e: WinSecError| VaultError::NotPrivate {
-        detail: e.to_string(),
+    let not_private = |e: WinSecError| match e {
+        WinSecError::NotOnlyMine { why } => not_private(why),
+        other => VaultError::NotPrivate {
+            detail: other.to_string(),
+        },
     };
     let me = arkguard_winsec::user_sid().map_err(|e| match e {
         WinSecError::Unsupported => VaultError::Unsupported,
@@ -364,13 +456,14 @@ mod tests {
         let key = VaultKey::open_or_create(&root).unwrap();
         let path = root.join(KEY_FILE);
         let mode = |of: &Path| fs::metadata(of).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode(&vault), 0o700);
-        assert_eq!(mode(&path), 0o600);
-        let names: Vec<_> = fs::read_dir(&root)
+        assert_eq!([mode(&vault), mode(&root)], [0o700, 0o700]);
+        assert_eq!([mode(&path), mode(&root.join(ID_FILE))], [0o600, 0o600]);
+        let mut names: Vec<_> = fs::read_dir(&root)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, [KEY_FILE], "nothing half-written is left behind");
+        names.sort();
+        assert_eq!(names, [KEY_FILE, ID_FILE], "nothing half-made is left");
 
         for open in [0o644, 0o640, 0o660] {
             fs::set_permissions(&path, fs::Permissions::from_mode(open)).unwrap();
@@ -392,6 +485,83 @@ mod tests {
             VaultKey::open_or_create(&root),
             Err(VaultError::KeyUnreadable { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_6_the_key_of_another_vault_or_a_lost_key_is_refused_with_the_right_advice() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("one").join(LAYOUT_DIR);
+        let other = home.path().join("two").join(LAYOUT_DIR);
+        let key = VaultKey::open_or_create(&root).unwrap();
+        VaultKey::open_or_create(&other).unwrap();
+        let own = fs::read(root.join(KEY_FILE)).unwrap();
+        let refused = |bytes: &[u8]| {
+            put_key_file(&root.join(KEY_FILE), bytes);
+            let refused = VaultKey::open_or_create(&root).unwrap_err();
+            assert!(
+                matches!(&refused, VaultError::KeyUnreadable { .. }),
+                "{refused:?}"
+            );
+            assert_eq!(
+                fs::read(root.join(KEY_FILE)).unwrap(),
+                bytes,
+                "nothing is written over it"
+            );
+            refused.to_string()
+        };
+        let foreign = refused(&fs::read(other.join(KEY_FILE)).unwrap());
+        assert!(foreign.contains("another vault"), "{foreign}");
+        let lost = refused(b"");
+        assert!(lost.contains("do not delete it"), "{lost}");
+        assert!(!lost.contains("nothing is lost"), "{lost}");
+        let windows = refused(&[1, 0, 0, 0, 208, 140, 157, 223].repeat(40));
+        assert!(windows.contains("made on Windows"), "{windows}");
+
+        put_key_file(&root.join(KEY_FILE), &own);
+        fs::remove_file(root.join(ID_FILE)).unwrap();
+        let again = VaultKey::open_or_create(&root).unwrap();
+        assert_eq!(again.keyed_id("t", b"x"), key.keyed_id("t", b"x"));
+        assert!(root.join(ID_FILE).exists());
+
+        fs::remove_file(root.join(KEY_FILE)).unwrap();
+        let fresh = VaultKey::open_or_create(&root).unwrap();
+        assert_ne!(
+            fresh.keyed_id("t", b"x"),
+            key.keyed_id("t", b"x"),
+            "an empty vault may get a new key, and its mark follows"
+        );
+    }
+
+    #[test]
+    fn plat_6_a_missing_key_is_never_replaced_while_copies_of_files_exist() {
+        for store in ["workspaces", "agent"] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join(LAYOUT_DIR);
+            VaultKey::open_or_create(&root).unwrap();
+            fs::create_dir_all(root.join(store).join("0123456789abcdef")).unwrap();
+            fs::remove_file(root.join(KEY_FILE)).unwrap();
+            assert_eq!(
+                VaultKey::open_or_create(&root).unwrap_err(),
+                VaultError::KeyMissing,
+                "{store}"
+            );
+            assert!(!root.join(KEY_FILE).exists(), "{store}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn plat_6_a_key_from_linux_or_macos_is_named_as_such_on_windows() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(LAYOUT_DIR);
+        fs::create_dir_all(&root).unwrap();
+        put_key_file(
+            &root.join(KEY_FILE),
+            &file_key::to_file(&[7; KEY_LEN]).unwrap(),
+        );
+        let refused = VaultKey::open_or_create(&root).unwrap_err().to_string();
+        assert!(refused.contains("made on Linux or macOS"), "{refused}");
     }
 
     #[test]
@@ -420,7 +590,7 @@ mod tests {
         assert_eq!(a.keyed_id("t", b"x"), b.keyed_id("t", b"x"));
         let raw = fs::read(root.join(KEY_FILE)).unwrap();
         assert_eq!(
-            raw.windows(KEY_LEN).any(|w| w == a.key),
+            raw.windows(KEY_LEN).any(|w| w == a.key.as_slice()),
             cfg!(unix),
             "the key on disk must be wrapped with DPAPI on Windows"
         );
@@ -474,6 +644,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn sbx_8_empty_key_file_is_waited_for_never_replaced() {
         let other = tempfile::tempdir().unwrap();

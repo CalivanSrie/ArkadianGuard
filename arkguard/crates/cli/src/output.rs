@@ -529,7 +529,14 @@ pub fn snapshot_plan(o: &SnapshotPlanView) -> Human {
             plan.keep.len() - MAX_KEEP_LINES
         ));
     }
-    h.line("note: secrets are checked only for known patterns — not 100% · stored files are encrypted with this Windows account");
+    let sealed = if cfg!(windows) {
+        "with this Windows account"
+    } else {
+        "with a key file in the vault folder that only your user may open"
+    };
+    h.line(format!(
+        "note: secrets are checked only for known patterns — not 100% · stored files are encrypted {sealed}"
+    ));
     h.line(format!(
         "→ to really create it: run the same command (same label) with --confirm {}",
         plan.id

@@ -33,7 +33,10 @@ pub use open::{open_ordinary, open_without_following};
 pub use pipe::{
     PipeServer, bytes_waiting as pipe_bytes_waiting, connect as pipe_connect, pipe_name, user_sid,
 };
-pub use private::{read_private_file, write_new_private_file};
+pub use private::{
+    HALF_MADE_FILE, PrivateError, Refusal, make_folder_private, read_private_file,
+    write_new_private_file,
+};
 pub use reader::{ReaderAnswer, ReaderPage, show_reader};
 
 use std::fmt;
@@ -47,6 +50,9 @@ pub enum WinSecError {
     Os {
         call: &'static str,
         code: i32,
+    },
+    NotOnlyMine {
+        why: Refusal,
     },
     ClipboardUnsupported,
     ClipboardText {
@@ -76,6 +82,7 @@ impl fmt::Display for WinSecError {
                 let whose = if cfg!(windows) { "Windows" } else { "system" };
                 write!(f, "{call} failed ({whose} code {code})")
             }
+            WinSecError::NotOnlyMine { why } => why.fmt(f),
             WinSecError::ClipboardUnsupported => {
                 write!(
                     f,

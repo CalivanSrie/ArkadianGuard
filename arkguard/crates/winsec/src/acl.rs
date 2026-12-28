@@ -418,34 +418,13 @@ mod imp {
 
     #[cfg(unix)]
     pub fn restrict_to_owner(folder: &Path, _user: &str) -> Result<(), WinSecError> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        const ONLY_ME: u32 = 0o700;
-        const NOT_MINE: i32 = libc::EPERM;
-        let failed = |call: &'static str| {
-            move |e: std::io::Error| WinSecError::Os {
-                call,
+        crate::make_folder_private(folder).map_err(|e| match e {
+            crate::PrivateError::Refused(why) => WinSecError::NotOnlyMine { why },
+            crate::PrivateError::Io(e) => WinSecError::Os {
+                call: "making the folder private",
                 code: e.raw_os_error().unwrap_or(-1),
-            }
-        };
-        let open = crate::open_without_following(folder).map_err(failed("open"))?;
-        let meta = open.metadata().map_err(failed("fstat"))?;
-        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(WinSecError::Os {
-                call: "fstat",
-                code: NOT_MINE,
-            });
-        }
-        open.set_permissions(std::fs::Permissions::from_mode(ONLY_ME))
-            .map_err(failed("fchmod"))?;
-        let now = open.metadata().map_err(failed("fstat"))?.mode() & 0o7777;
-        if now == ONLY_ME {
-            Ok(())
-        } else {
-            Err(WinSecError::Os {
-                call: "fchmod",
-                code: NOT_MINE,
-            })
-        }
+            },
+        })
     }
 
     #[cfg(not(unix))]

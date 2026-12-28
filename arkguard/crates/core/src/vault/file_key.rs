@@ -1,12 +1,13 @@
-use super::{KEY_LEN, Purpose, VaultError};
+use super::{FILE_KEY_HEAD, KEY_LEN, Key, Purpose, VaultError};
 use crate::digest::hmac_sha256_bytes;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use zeroize::Zeroizing;
 
-const FILE_HEAD: &[u8] = b"AGVKEY1\n";
 const CHECK_LEN: usize = 16;
-pub(super) const FILE_LEN: usize = FILE_HEAD.len() + KEY_LEN + CHECK_LEN;
 const CHECK_DOMAIN: &[u8] = b"ArkadianGuard/vault/key-file/check/v1";
+const ID_LEN: usize = 16;
+const ID_DOMAIN: &[u8] = b"ArkadianGuard/vault/key-id/v1";
 const SEAL_HEAD: &[u8] = b"AGVX1\n";
 const SEAL_DOMAIN: &[u8] = b"ArkadianGuard/vault/seal/xchacha20poly1305/v1";
 const NONCE_LEN: usize = 24;
@@ -17,36 +18,59 @@ fn crypto(detail: impl Into<String>) -> VaultError {
     }
 }
 
-fn check_of(key: &[u8; KEY_LEN]) -> Result<[u8; CHECK_LEN], VaultError> {
-    hmac_sha256_bytes(key, &[CHECK_DOMAIN])
-        .and_then(|mac| mac.first_chunk::<CHECK_LEN>().copied())
+fn short_mac<const LEN: usize>(
+    key: &[u8; KEY_LEN],
+    domain: &[u8],
+) -> Result<[u8; LEN], VaultError> {
+    hmac_sha256_bytes(key, &[domain])
+        .and_then(|mac| mac.first_chunk::<LEN>().copied())
         .ok_or_else(|| crypto("the check value of the key could not be made"))
 }
 
-pub(super) fn to_file(key: &[u8; KEY_LEN]) -> Result<Vec<u8>, VaultError> {
-    Ok([FILE_HEAD, key, &check_of(key)?].concat())
+pub(super) fn id_of(key: &[u8; KEY_LEN]) -> Result<Vec<u8>, VaultError> {
+    let id: [u8; ID_LEN] = short_mac(key, ID_DOMAIN)?;
+    let text: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    Ok((text + "\n").into_bytes())
 }
 
-pub(super) fn from_file(bytes: &[u8]) -> Result<[u8; KEY_LEN], VaultError> {
-    let broken = |detail: &str| VaultError::KeyUnreadable {
-        detail: detail.to_owned(),
+pub(super) fn to_file(key: &[u8; KEY_LEN]) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let check: [u8; CHECK_LEN] = short_mac(key, CHECK_DOMAIN)?;
+    Ok(Zeroizing::new([FILE_KEY_HEAD, key, &check].concat()))
+}
+
+pub(super) fn from_file(bytes: &[u8]) -> Result<Key, VaultError> {
+    const LOST: &str = "put it back from a backup · without it the old snapshots cannot be opened, so do not delete it";
+    let unusable = |why: &str| VaultError::KeyUnreadable {
+        detail: why.to_owned(),
     };
-    let body = bytes
-        .strip_prefix(FILE_HEAD)
-        .ok_or_else(|| broken("the file is not a key made on this system"))?;
-    let (key, check) = body
-        .split_first_chunk::<KEY_LEN>()
-        .ok_or_else(|| broken("the file is cut short"))?;
-    if check != check_of(key)? {
-        return Err(broken("the file is damaged"));
+    if bytes.is_empty() {
+        return Err(unusable(&format!(
+            "the file is empty, its key is lost · {LOST}"
+        )));
     }
-    Ok(*key)
+    let damaged = || unusable(&format!("the file is damaged · {LOST}"));
+    let Some(body) = bytes.strip_prefix(FILE_KEY_HEAD) else {
+        return Err(if FILE_KEY_HEAD.starts_with(bytes) {
+            damaged()
+        } else {
+            unusable(
+                "it was not made on this system · a vault that was made on Windows opens only there",
+            )
+        });
+    };
+    let (key, check) = body.split_first_chunk::<KEY_LEN>().ok_or_else(damaged)?;
+    let wanted: [u8; CHECK_LEN] = short_mac(key, CHECK_DOMAIN)?;
+    if check != wanted {
+        return Err(damaged());
+    }
+    Ok(Zeroizing::new(*key))
 }
 
 fn cipher(key: &[u8; KEY_LEN], purpose: Purpose) -> Result<XChaCha20Poly1305, VaultError> {
     let own = hmac_sha256_bytes(key, &[SEAL_DOMAIN, purpose.entropy()])
+        .map(Zeroizing::new)
         .ok_or_else(|| crypto("the key for this data could not be made"))?;
-    XChaCha20Poly1305::new_from_slice(&own)
+    XChaCha20Poly1305::new_from_slice(own.as_slice())
         .map_err(|_| crypto("the key for this data was not accepted"))
 }
 
@@ -102,19 +126,43 @@ pub(super) fn open(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::digest::hmac_sha256_hex;
 
     const KEY: [u8; KEY_LEN] = [7; KEY_LEN];
-    const EVERY: [Purpose; 4] = [
-        Purpose::Blob,
-        Purpose::Manifest,
-        Purpose::History,
-        Purpose::Journal,
+    const EVERY: [(Purpose, &str); 4] = [
+        (
+            Purpose::Blob,
+            "aca5f6b568378d5ab9d81f47973fc6135b44c62793aeb5f62821950f",
+        ),
+        (
+            Purpose::Manifest,
+            "853631640daf641e2b80c904fc5aac960bfc18211343fdb2bf75fee0",
+        ),
+        (
+            Purpose::History,
+            "8349d977b63160b4c37d8cac6ed5a5af63f8692b33a397d470bc079b",
+        ),
+        (
+            Purpose::Journal,
+            "b604079bde6abdd3c6e87ea8d7e4d78b36329ef70fb90f96e0d29947",
+        ),
     ];
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn unreadable(bytes: &[u8]) -> String {
+        match from_file(bytes) {
+            Err(VaultError::KeyUnreadable { detail }) => detail,
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn plat_6_sealed_data_hides_its_text_and_opens_again() {
         let text = b"ARKGUARD-FAKE text that must not appear in the sealed data";
-        for purpose in EVERY {
+        for (purpose, _) in EVERY {
             let first = seal(&KEY, purpose, text).unwrap();
             let second = seal(&KEY, purpose, text).unwrap();
             assert_ne!(first, second, "every seal has its own random number");
@@ -139,7 +187,7 @@ mod tests {
                 "cut at {at}"
             );
         }
-        for purpose in EVERY.into_iter().filter(|p| *p != Purpose::Blob) {
+        for (purpose, _) in EVERY.into_iter().filter(|(p, _)| *p != Purpose::Blob) {
             assert!(open(&KEY, purpose, &sealed).is_err(), "{purpose:?}");
         }
         assert!(open(&[8; KEY_LEN], Purpose::Blob, &sealed).is_err());
@@ -148,38 +196,41 @@ mod tests {
     #[test]
     fn plat_6_the_key_file_is_read_back_and_a_damaged_one_is_refused() {
         let file = to_file(&KEY).unwrap();
-        assert_eq!(file.len(), FILE_LEN);
-        assert_eq!(from_file(&file).unwrap(), KEY);
+        assert_eq!(*from_file(&file).unwrap(), KEY);
         for at in 0..file.len() {
             let mut changed = file.clone();
             changed[at] ^= 1;
             assert!(from_file(&changed).is_err(), "byte {at}");
-            assert!(from_file(&file[..at]).is_err(), "cut at {at}");
+            let cut = unreadable(&file[..at]);
+            assert!(cut.contains("do not delete it"), "cut at {at}: {cut}");
         }
         let longer = [file.as_slice(), b"x"].concat();
-        assert!(from_file(&longer).is_err());
-        assert!(matches!(
-            from_file(&[1; FILE_LEN]),
-            Err(VaultError::KeyUnreadable { .. })
-        ));
+        assert!(unreadable(&longer).contains("damaged"));
+        assert!(unreadable(b"").contains("its key is lost"));
+        let from_windows = [1, 0, 0, 0, 208, 140, 157, 223].repeat(40);
+        assert!(unreadable(&from_windows).contains("made on Windows"));
     }
 
     #[test]
     fn plat_6_the_format_of_sealed_data_does_not_change_between_versions() {
         let nonce = std::array::from_fn(|at| u8::try_from(at).unwrap() + 1);
-        let sealed = seal_with(&KEY, Purpose::Blob, nonce, b"a fixed text").unwrap();
-        assert_eq!(
-            hex(&sealed),
-            "41475658310a0102030405060708090a0b0c0d0e0f101112131415161718aca5f6b568378d5ab9d81f47973fc6135b44c62793aeb5f62821950f"
-        );
-        assert_eq!(open(&KEY, Purpose::Blob, &sealed).unwrap(), b"a fixed text");
+        for (purpose, wanted) in EVERY {
+            let sealed = seal_with(&KEY, purpose, nonce, b"a fixed text").unwrap();
+            assert_eq!(
+                hex(&sealed),
+                format!("41475658310a{}{wanted}", hex(&nonce)),
+                "{purpose:?}"
+            );
+            assert_eq!(open(&KEY, purpose, &sealed).unwrap(), b"a fixed text");
+        }
         assert_eq!(
             hex(&to_file(&KEY).unwrap()),
             "4147564b4559310a07070707070707070707070707070707070707070707070707070707070707074d1bf16a7c311f80ff05496f1f79e0a4"
         );
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        assert_eq!(id_of(&KEY).unwrap(), b"618d1fdfe0c27dd1a3dd5d0e6b5cc3c2\n");
+        assert_eq!(
+            hmac_sha256_hex(&KEY, &[b"t", b"x"]),
+            "1fa31c1ed4fbaa2533f7e77bd115489692e6a2dee6465eba75b03dda00ffe55e"
+        );
     }
 }
