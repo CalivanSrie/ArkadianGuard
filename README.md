@@ -21,7 +21,7 @@
 ArkadianGuard checks what an AI wants to do before it touches real work: the commands and file edits an AI agent asks for, the code it writes, and the text you are about to send to an AI chat. Every decision comes from rules you can read and tests that run, not from another AI.
 
 > [!IMPORTANT]
-> ArkadianGuard is a **pre-release** project. The first version, `0.9.0-alpha.1`, is out for the **Claude Code plugin** on Windows: see [Install](#-install). The editor extension follows in the extension stores. The source code will be published here phase by phase.
+> ArkadianGuard is a **pre-release** project. The first version, `0.9.0-alpha.1`, is out on Windows for **Claude Code** and **VS Code**: see [Install](#-install). The source code will be published here phase by phase.
 
 ## 🚀 Install
 
@@ -33,6 +33,10 @@ ArkadianGuard checks what an AI wants to do before it touches real work: the com
 ```
 
 Then accept the terms and set up your project: the first message from ArkadianGuard shows the full command to copy. Until the terms are accepted, every tool call is blocked. The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) has the files, their SHA-256 and how to check the signature.
+
+**VS Code extension** (Windows x64). Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard), where it shows as a pre-release `0.9.0`. The editor scan works at once; the commands to check, take a snapshot and roll back ask you to accept the terms first.
+
+**Antigravity IDE** gets the same extension from Open VSX. It is waiting there for approval of the publisher name and cannot be installed from it yet.
 
 ## ✨ Features
 
@@ -82,7 +86,7 @@ ArkadianGuard started as a desktop program with its own screen. It is now a set 
 | Phase | Extension | What it filters | Status |
 |---|---|---|---|
 | A | 🤖 **Claude Code plugin** | Tool calls of the agent before they run, results of successful tool calls before the model sees them, copies of files before the agent's write tools change them | ✅ Built and tried in Claude Code · [pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) |
-| B | 🧩 **Editor extension** for VS Code and Antigravity IDE | Changes the AI made in the workspace, secrets and hidden characters in the editor, snapshots with rollback | ✅ Built and tried in VS Code 1.151 and Antigravity IDE 2.10 · release in preparation |
+| B | 🧩 **Editor extension** for VS Code and Antigravity IDE | Changes the AI made in the workspace, secrets and hidden characters in the editor, snapshots with rollback | ✅ Built and tried in VS Code 1.151 and Antigravity IDE 2.10 · [pre-release out for VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) · Open VSX waiting for approval |
 | C | 🌐 **Browser extension** (Chrome and Edge first) | Text, pastes and plain-text files before they leave the page of an AI chat site: ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | ✅ Built and tried on the 8 sites in Chrome · store release later |
 
 > [!NOTE]
@@ -104,7 +108,7 @@ The earlier desktop screen and its installer are paused while the work focuses o
 4. ✅ **Phase B**: one editor extension for VS Code and Antigravity IDE that calls the same engine and shows the same answers as the command line
 5. ✅ **Phase C**: browser extension for 8 AI chat sites, each site read live before it was listed
 6. ✅ Trial of each extension in the real tools on Windows
-7. 🔄 First pre-release, `0.9.0-alpha.1`: the Claude Code plugin from this repository (out), the editor extension from the Visual Studio Marketplace and Open VSX (next)
+7. 🔄 First pre-release, `0.9.0-alpha.1`: the Claude Code plugin from this repository (out), the editor extension from the Visual Studio Marketplace (out) and Open VSX (waiting for approval)
 8. Browser extension in the Chrome and Edge stores
 9. `/arkguard` commands for the Claude Code plugin
 10. macOS and Linux builds of the command line, when a phase needs them
@@ -130,7 +134,7 @@ The order of the open steps may change as each phase is checked.
 - Version `0.9.0-alpha.1`, **pre-release** (there is no official release yet)
 - The engine is written in Rust 1.99 and runs on Windows; the browser extension and the editor scan use its WebAssembly build
 - The three extensions are built, pass their tests and have been tried in the real tools: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome
-- Download: the Claude Code plugin, from [Releases](https://github.com/CalivanSrie/ArkadianGuard/releases). The editor extension and the browser extension are not in the stores yet
+- Download: the Claude Code plugin from [Releases](https://github.com/CalivanSrie/ArkadianGuard/releases), and the VS Code extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard). The browser extension is not in the stores yet
 - Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.com](https://arkadianguard.com)
 
 ## 🙏 Credits
