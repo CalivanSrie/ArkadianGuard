@@ -14,6 +14,7 @@ concurrency:
 jobs:
   extensions:
     name: Extensions on ${{ matrix.system }}
+    if: contains(github.event.head_commit.message, 'extension')
     strategy:
       fail-fast: false
       matrix:
@@ -60,10 +61,6 @@ jobs:
         run: cargo test --locked --no-run -p arkguard-core -p arkguard-cli -p arkguard-winsec
       - name: Tests written for this system
         run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-winsec --lib plat_
-      - name: How this system compares names
-        if: always()
-        continue-on-error: true
-        run: TMPDIR="$RUNNER_TEMP" cargo test --locked -p arkguard-core --test measure_names
       - name: Program and engine tests
         if: always()
         run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec

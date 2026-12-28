@@ -235,13 +235,46 @@ mod imp {
 mod imp {
     use std::path::Path;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(super) fn rename_no_replace(_from: &Path, _to: &Path) -> std::io::Result<()> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "renaming without replacing works only on Windows",
+            "renaming without replacing works only on Windows, macOS and Linux",
         ))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn final_path(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the opened file has been deleted",
+            ));
+        }
+        place_of(file)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn place_of(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+        use std::os::fd::AsRawFd;
+        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn place_of(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let place = rustix::fs::getpath(file)?.into_bytes();
+        Ok(std::ffi::OsString::from_vec(place).into())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(super) fn final_path(_file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -261,6 +294,43 @@ mod imp {
             std::io::ErrorKind::Unsupported,
             "the data streams of an open file can be listed only on Windows",
         ))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::{final_path, rename_no_replace};
+
+    #[test]
+    fn plat_5_an_open_file_tells_where_it_really_is_off_windows() {
+        let base = std::env::temp_dir().join(format!("arkguard-place-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("Real")).unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        std::fs::write(base.join("Real/File.txt"), "x").unwrap();
+        std::os::unix::fs::symlink("Real", base.join("link")).unwrap();
+        let file = std::fs::File::open(base.join("link/File.txt")).unwrap();
+        assert_eq!(final_path(&file).unwrap(), base.join("Real/File.txt"));
+        let folder = std::fs::File::open(base.join("link")).unwrap();
+        assert_eq!(final_path(&folder).unwrap(), base.join("Real"));
+        std::fs::rename(base.join("Real"), base.join("Moved")).unwrap();
+        assert_eq!(final_path(&file).unwrap(), base.join("Moved/File.txt"));
+        std::fs::remove_file(base.join("Moved/File.txt")).unwrap();
+        assert!(final_path(&file).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn plat_5_renaming_never_replaces_a_file_off_windows() {
+        let base = std::env::temp_dir().join(format!("arkguard-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("one"), "1").unwrap();
+        std::fs::write(base.join("two"), "2").unwrap();
+        let why = rename_no_replace(&base.join("one"), &base.join("two")).unwrap_err();
+        assert_eq!(why.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(base.join("two")).unwrap(), b"2");
+        rename_no_replace(&base.join("one"), &base.join("three")).unwrap();
+        assert_eq!(std::fs::read(base.join("three")).unwrap(), b"1");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
 

@@ -1,7 +1,8 @@
 use crate::agent_policy::{
     AgentVerdict, BuiltIn, Decision, PathStyle, RuleSet, RuleSource, Unwrapped, Workspace,
     argument_files, canonicalize, directory_options, evaluate_with_ids, names_protected_file,
-    normalize_command, normalize_command_windows, other_readings, segment_forms, unwrapped_forms,
+    normalize_command, normalize_command_windows, other_readings, same_name_key, segment_forms,
+    unwrapped_forms,
 };
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -470,7 +471,7 @@ fn user_rule_matches(
         RuleTarget::Path => {
             let any_case = any_case_for(rule, ws);
             let absolute = absolute_globs(rule, ws);
-            if !absolute.is_empty() {
+            let as_written = if !absolute.is_empty() {
                 absolute.iter().any(|abs| {
                     glob_regex_case(abs, RuleTarget::Path, any_case)
                         .is_ok_and(|re| re.is_match(canonical))
@@ -481,8 +482,34 @@ fn user_rule_matches(
                     Some(rel) => re.is_match(rel),
                     None => rule.decision >= Decision::RequireApproval && re.is_match(canonical),
                 }
-            }
+            };
+            as_written || names_the_same_on_macos(rule, ws, canonical)
         }
+    }
+}
+
+fn names_the_same_on_macos(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
+    if ws.paths != PathStyle::MacOs || rule.decision < Decision::RequireApproval {
+        return false;
+    }
+    let absolute = absolute_globs(rule, ws);
+    if absolute.is_empty() {
+        return same_name(&rule.glob, ws.relative(canonical).unwrap_or(canonical));
+    }
+    absolute.iter().any(|abs| same_name(abs, canonical))
+}
+
+fn same_name(glob: &str, path: &str) -> bool {
+    !(glob.is_ascii() && path.is_ascii())
+        && glob_regex(&same_name_key(glob), RuleTarget::Path)
+            .is_ok_and(|re| re.is_match(&same_name_key(path)))
+}
+
+fn compared(ws: &Workspace, text: &str) -> String {
+    if ws.paths == PathStyle::MacOs {
+        same_name_key(text)
+    } else {
+        text.to_lowercase()
     }
 }
 
@@ -568,19 +595,17 @@ fn absolute_globs(rule: &UserRule, ws: &Workspace) -> Vec<String> {
 fn holds_workspace(ws: &Workspace, canonical: &str) -> bool {
     let folder = format!("{}/", canonical.trim_end_matches('/'));
     (ws.contains(canonical) && ws.relative(canonical).is_none())
-        || format!("{}/", ws.root)
-            .to_ascii_lowercase()
-            .starts_with(&folder.to_ascii_lowercase())
+        || compared(ws, &format!("{}/", ws.root)).starts_with(&compared(ws, &folder))
 }
 
 fn tree_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
     if holds_workspace(ws, canonical) {
-        let folder = format!("{}/", canonical.trim_end_matches('/')).to_ascii_lowercase();
+        let folder = compared(ws, &format!("{}/", canonical.trim_end_matches('/')));
         let absolute = absolute_globs(rule, ws);
         return absolute.is_empty()
             || absolute
                 .iter()
-                .any(|abs| glob_base(abs).to_ascii_lowercase().starts_with(&folder));
+                .any(|abs| compared(ws, glob_base(abs)).starts_with(&folder));
     }
     folder_holds(rule, ws, canonical)
 }
@@ -622,8 +647,8 @@ fn folder_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
     let absolute = absolute_globs(rule, ws);
     if !absolute.is_empty() {
         return absolute.iter().any(|abs| {
-            let base = glob_base(abs).to_ascii_lowercase();
-            base.len() > 1 && base.starts_with(&folder.to_ascii_lowercase())
+            let base = compared(ws, glob_base(abs));
+            base.len() > 1 && base.starts_with(&compared(ws, &folder))
         });
     }
     let Some(rel) = ws.relative(canonical) else {
@@ -631,9 +656,8 @@ fn folder_holds(rule: &UserRule, ws: &Workspace, canonical: &str) -> bool {
     };
     let folder = format!("{}/", rel.trim_end_matches('/'));
     rule.re.is_match(&folder)
-        || glob_base(&rule.glob)
-            .to_ascii_lowercase()
-            .starts_with(&folder.to_ascii_lowercase())
+        || ws.paths == PathStyle::MacOs && same_name(&rule.glob, &folder)
+        || compared(ws, glob_base(&rule.glob)).starts_with(&compared(ws, &folder))
 }
 
 fn folder_rule_for<'a>(
@@ -2533,7 +2557,11 @@ fn copy_rule_for<'a>(
                     && absolute_glob(r, ws).is_none()
                     && !r.glob.starts_with("**/")
             })
-            .find(|r| tails.iter().any(|tail| r.re.is_match(tail)))
+            .find(|r| {
+                tails.iter().any(|tail| {
+                    r.re.is_match(tail) || ws.paths == PathStyle::MacOs && same_name(&r.glob, tail)
+                })
+            })
             .map(|r| (layer.layer, r))
     })
 }
@@ -3694,6 +3722,62 @@ mod tests {
             );
             assert_eq!(read("DENY 100%.txt", "100%.txt"), Decision::Deny);
         }
+    }
+
+    #[test]
+    fn plat_4_a_rule_covers_every_spelling_macos_takes_for_the_same_name() {
+        let text = "DENY stra\u{df}e/**\nDENY /work/app/\u{fb01}nal/**\nDENY priv\u{e9}/**\nALLOW fa\u{df}/**\n";
+        let mine = parse(text, RuleSource::User, false).unwrap();
+        let mac = Workspace::macos("/work/app", "/Users/dev").unwrap();
+        let linux = Workspace::linux("/work/app", "/home/dev").unwrap();
+        let decide = |ws: &Workspace, action: &str, target: &str| {
+            evaluate_layers(rules(), ws, &[&mine], action, target).decision
+        };
+        for target in ["STRASSE/x", "stra\u{1e9e}e/x", "\u{17f}trasse/x", "FINAL/x"] {
+            assert_eq!(
+                decide(&mac, "write_file", target),
+                Decision::Deny,
+                "{target}"
+            );
+            let command = format!("cat {target}");
+            let v = evaluate_layers(rules(), &mac, &[&mine], &command, ".");
+            assert!(v.rule_id.starts_with("CUSTOM-L"), "{command}: {v:?}");
+        }
+        let v = evaluate_layers(rules(), &mac, &[&mine], "rg x STRASSE", ".");
+        assert_eq!(v.rule_id, "CUSTOM-L1", "{v:?}");
+        assert_eq!(
+            decide(&mac, "write_file", "fass/x"),
+            Decision::AllowWithAudit
+        );
+        for target in ["STRASSE/x", "FINAL/x"] {
+            assert!(decide(&linux, "write_file", target) < Decision::RequireApproval);
+        }
+        if cfg!(target_os = "macos") {
+            for target in ["prive\u{301}/x", "PRIVE\u{301}/x"] {
+                assert_eq!(
+                    decide(&mac, "write_file", target),
+                    Decision::Deny,
+                    "{target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn agp_8_a_folder_rule_ignores_the_case_of_letters_outside_ascii() {
+        let mine = parse("DENY \u{e9}t\u{e9}/deep/**\n", RuleSource::User, true).unwrap();
+        let ws = Workspace::windows("C:\\work\\app", "C:\\Users\\dev").unwrap();
+        for command in [
+            "mklink /D j \u{e9}t\u{e9}",
+            "mklink /D j \u{c9}T\u{c9}",
+            "gzip -r \u{c9}T\u{c9}",
+            "gzip -r C:/WORK/app/\u{c9}t\u{e9}",
+        ] {
+            let v = evaluate_layers(rules(), &ws, &[&mine], command, ".");
+            assert_eq!(v.rule_id, "CUSTOM-L1", "{command}: {v:?}");
+        }
+        let v = evaluate_layers(rules(), &ws, &[&mine], "mklink /D j other", ".");
+        assert!(!v.rule_id.starts_with("CUSTOM"), "{v:?}");
     }
 
     #[test]

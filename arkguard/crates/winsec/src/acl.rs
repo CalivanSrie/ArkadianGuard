@@ -416,6 +416,39 @@ mod imp {
         Err(WinSecError::Unsupported)
     }
 
+    #[cfg(unix)]
+    pub fn restrict_to_owner(folder: &Path, _user: &str) -> Result<(), WinSecError> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        const ONLY_ME: u32 = 0o700;
+        const NOT_MINE: i32 = libc::EPERM;
+        let failed = |call: &'static str| {
+            move |e: std::io::Error| WinSecError::Os {
+                call,
+                code: e.raw_os_error().unwrap_or(-1),
+            }
+        };
+        let open = crate::open_without_following(folder).map_err(failed("open"))?;
+        let meta = open.metadata().map_err(failed("fstat"))?;
+        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err(WinSecError::Os {
+                call: "fstat",
+                code: NOT_MINE,
+            });
+        }
+        open.set_permissions(std::fs::Permissions::from_mode(ONLY_ME))
+            .map_err(failed("fchmod"))?;
+        let now = open.metadata().map_err(failed("fstat"))?.mode() & 0o7777;
+        if now == ONLY_ME {
+            Ok(())
+        } else {
+            Err(WinSecError::Os {
+                call: "fchmod",
+                code: NOT_MINE,
+            })
+        }
+    }
+
+    #[cfg(not(unix))]
     pub fn restrict_to_owner(_folder: &Path, _sid: &str) -> Result<(), WinSecError> {
         Err(WinSecError::Unsupported)
     }
@@ -440,6 +473,28 @@ mod unix_tests {
             said.contains(&format!("folder={}\n", folder.display())),
             "{said}"
         );
+    }
+
+    #[test]
+    fn plat_5_a_private_folder_is_closed_to_everyone_else_off_windows() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!("arkguard-private-{}", std::process::id()));
+        let folder = base.join("mine");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+        super::restrict_to_owner(&folder).unwrap();
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o700);
+        symlink("mine", base.join("link")).unwrap();
+        std::fs::write(base.join("file"), "x").unwrap();
+        for not_a_folder in ["link", "file", "missing"] {
+            assert!(
+                super::restrict_to_owner(&base.join(not_a_folder)).is_err(),
+                "{not_a_folder}"
+            );
+        }
+        assert!(super::restrict_to_owner(std::path::Path::new("/usr")).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

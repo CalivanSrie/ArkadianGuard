@@ -1701,7 +1701,12 @@ fn hold_dir(path: &std::path::Path) -> Result<fs::File, String> {
             path.display()
         )
     };
-    let dir = options.open(path).map_err(|e| refused(e.to_string()))?;
+    let opened = if cfg!(unix) {
+        arkguard_winsec::open_without_following(path)
+    } else {
+        options.open(path)
+    };
+    let dir = opened.map_err(|e| refused(e.to_string()))?;
     let meta = dir.metadata().map_err(|e| refused(e.to_string()))?;
     if special_entry(&meta).is_some() || !meta.is_dir() {
         return Err(refused("not a plain folder".to_owned()));
@@ -1749,7 +1754,7 @@ fn match_name_case(root: &WorkspaceRoot, path: &SafePath) -> Result<(), String> 
     let (Some(wanted), Some(parent)) = (target.file_name(), target.parent()) else {
         return Ok(());
     };
-    let _held = check_parents(root, path, false)?;
+    let held = check_parents(root, path, false)?;
     let wanted_folded = wanted.to_string_lossy().to_lowercase();
     let mut others = Vec::new();
     for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
@@ -1773,7 +1778,11 @@ fn match_name_case(root: &WorkspaceRoot, path: &SafePath) -> Result<(), String> 
     if special_entry(&meta).is_some() || !meta.is_file() {
         return Err("the file with the other letter case is not a regular file".to_owned());
     }
-    fs::rename(&old, &target).map_err(|e| {
+    let renamed = match held.last() {
+        Some(folder) if cfg!(unix) => arkguard_winsec::rename_in_folder(folder, &actual, wanted),
+        _ => fs::rename(&old, &target),
+    };
+    renamed.map_err(|e| {
         format!(
             "cannot rename {} back to {}: {e}",
             actual.to_string_lossy(),
@@ -1787,14 +1796,20 @@ pub(crate) fn write_workspace_file(
     path: &SafePath,
     bytes: &[u8],
 ) -> Result<(), String> {
-    let _held = check_parents(root, path, true)?;
+    let held = check_parents(root, path, true)?;
     let target = path.to_fs_path(root);
     if let Ok(meta) = fs::symlink_metadata(&target)
         && (special_entry(&meta).is_some() || !meta.is_file())
     {
         return Err("the destination is not a regular file".to_owned());
     }
-    write_atomic(&target, bytes).map_err(|e| e.to_string())
+    match (held.last(), target.file_name()) {
+        (Some(folder), Some(name)) if cfg!(unix) => {
+            crate::fsutil::write_atomic_in(folder, name, bytes)
+        }
+        _ => write_atomic(&target, bytes),
+    }
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn verify_written(
@@ -1814,13 +1829,17 @@ pub(crate) fn verify_written(
 }
 
 pub(crate) fn delete_workspace_file(root: &WorkspaceRoot, path: &SafePath) -> Result<(), String> {
-    let _held = check_parents(root, path, false)?;
+    let held = check_parents(root, path, false)?;
     let target = path.to_fs_path(root);
     let meta = fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
     if special_entry(&meta).is_some() || !meta.is_file() {
         return Err("not a regular file — not deleted".to_owned());
     }
-    fs::remove_file(&target).map_err(|e| e.to_string())
+    match (held.last(), target.file_name()) {
+        (Some(folder), Some(name)) if cfg!(unix) => arkguard_winsec::remove_in_folder(folder, name),
+        _ => fs::remove_file(&target),
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

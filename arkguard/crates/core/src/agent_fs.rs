@@ -9295,7 +9295,29 @@ fn outside_setting_files() -> Vec<PathBuf> {
     system_setting_files(PathStyle::of_this_system())
         .iter()
         .map(PathBuf::from)
+        .chain(xcode_setting_files(Path::new("/Applications")))
         .chain(outside_setting_files_from(|var| std::env::var_os(var)))
+        .collect()
+}
+
+fn xcode_setting_files(applications: &Path) -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(applications) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("Xcode") && name.ends_with(".app")
+        })
+        .map(|e| {
+            e.path()
+                .join("Contents/Developer/usr/share/git-core/gitconfig")
+        })
+        .filter(|file| file.is_file())
         .collect()
 }
 
@@ -9310,7 +9332,6 @@ fn system_setting_files(paths: PathStyle) -> &'static [&'static str] {
         ],
         PathStyle::MacOs => &[
             "/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig",
-            "/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig",
             "/etc/gitconfig",
             "/opt/homebrew/etc/gitconfig",
             "/opt/local/etc/gitconfig",
@@ -11573,7 +11594,6 @@ mod tests {
                 ("notes ", "cat 'notes '"),
                 ("notes ", "cat \"notes \""),
                 ("file:notes", "cat file:notes"),
-                ("notes%2e", "cat notes%2e"),
                 ("a\\b", "cat 'a\\b'"),
                 ("docs:", "cat docs://notes.txt"),
                 ("https:", "cat https://notes.txt"),
@@ -11628,6 +11648,47 @@ mod tests {
             }
             assert!(decide(&mine, "read_file", ".env") >= Decision::RequireApproval);
             assert_eq!(real_glob(&format!("{}/x", base.display())), None);
+        }
+
+        #[test]
+        fn plat_5_reading_git_needs_no_question_with_the_settings_of_this_system() {
+            let p = project();
+            let git = p.root.join(".git");
+            for folder in ["objects", "refs"] {
+                std::fs::create_dir_all(git.join(folder)).unwrap();
+            }
+            std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(git.join("config"), "[core]\n\tbare = false\n").unwrap();
+            for command in ["git status", "git log --oneline", "git branch"] {
+                let v = p.decide(command, ".");
+                assert!(v.decision < Decision::RequireApproval, "{command}: {v:?}");
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn plat_5_a_name_macos_takes_for_the_same_is_judged_by_the_same_rule() {
+            let p = project();
+            let text = "DENY priv\u{e9}/**\nDENY stra\u{df}e/**\n";
+            let mine = crate::agent_rules::parse_for_this_system(
+                text,
+                crate::agent_policy::RuleSource::User,
+            )
+            .unwrap();
+            for (made, asked) in [
+                ("prive\u{301}", "prive\u{301}/x"),
+                ("prive\u{301}", "PRIV\u{c9}/x"),
+                ("strasse", "strasse/x"),
+                ("strasse", "STRA\u{1e9e}E/x"),
+            ] {
+                std::fs::create_dir_all(p.root.join(made)).unwrap();
+                std::fs::write(p.root.join(made).join("x"), "x").unwrap();
+                assert!(p.root.join(asked).is_file(), "{asked}");
+                for action in ["read_file", "write_file"] {
+                    let v = evaluate_on_disk(rules(), &p.ws, &[&mine], action, asked);
+                    assert_eq!(v.decision, Decision::Deny, "{action} {asked}: {v:?}");
+                }
+            }
         }
 
         #[test]

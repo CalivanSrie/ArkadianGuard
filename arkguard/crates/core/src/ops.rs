@@ -158,8 +158,9 @@ pub struct Env {
 
 impl Env {
     pub fn from_env(channel: Channel) -> Result<Env, OpError> {
-        let dirs =
-            AppDirs::from_env().map_err(|e| OpError::new(ErrorKind::Storage, e.to_string()))?;
+        let dirs = AppDirs::from_env()
+            .and_then(|dirs| dirs.close_to_others().map(|()| dirs))
+            .map_err(|e| OpError::new(ErrorKind::Storage, e.to_string()))?;
         Ok(Env {
             dirs,
             channel,

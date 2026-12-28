@@ -380,7 +380,29 @@ pub(crate) fn read_ordinary_text(path: &Path) -> std::io::Result<String> {
 
 #[cfg(feature = "disk")]
 pub(crate) fn opened_inside(root: &WorkspaceRoot, file: &std::fs::File) -> Result<(), String> {
-    opened_inside_on(cfg!(windows), root, file)
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        opened_below(root, file)
+    } else {
+        opened_inside_on(cfg!(windows), root, file)
+    }
+}
+
+#[cfg(feature = "disk")]
+fn opened_below(root: &WorkspaceRoot, file: &std::fs::File) -> Result<(), String> {
+    let real = arkguard_winsec::final_path(file)
+        .map_err(|e| format!("cannot read where the opened file really is: {e}"))?;
+    if real.starts_with(root.path()) {
+        Ok(())
+    } else {
+        Err(outside_text(&real.display().to_string()))
+    }
+}
+
+#[cfg(feature = "disk")]
+fn outside_text(real: &str) -> String {
+    format!(
+        "the opened file is really at {real} — outside the workspace (a folder on the way may have been swapped for a link) — refused"
+    )
 }
 
 #[cfg(feature = "disk")]
@@ -406,9 +428,7 @@ fn opened_inside_on(
     if inside {
         Ok(())
     } else {
-        Err(format!(
-            "the opened file is really at {real} — outside the workspace (a folder on the way may have been swapped for a link) — refused"
-        ))
+        Err(outside_text(&real))
     }
 }
 
@@ -630,6 +650,32 @@ mod tests {
         if cfg!(windows) {
             let opened = WorkspaceRoot::open(dir.path()).unwrap();
             assert_eq!(opened_inside_on(true, &opened, &file), Ok(()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plat_5_an_opened_file_is_trusted_only_inside_the_workspace_off_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        for name in ["app/src", "app-other", "outside"] {
+            std::fs::create_dir_all(base.join(name)).unwrap();
+        }
+        for name in ["app/src/a.rs", "app-other/a.rs", "outside/a.rs"] {
+            std::fs::write(base.join(name), "x").unwrap();
+        }
+        std::os::unix::fs::symlink("../outside", base.join("app/link")).unwrap();
+        let root = WorkspaceRoot::open(&base.join("app")).unwrap();
+        for (name, want) in [
+            ("app/src/a.rs", true),
+            ("app/src", true),
+            ("app/link/a.rs", false),
+            ("app-other/a.rs", false),
+            ("outside/a.rs", false),
+        ] {
+            let file = std::fs::File::open(base.join(name)).unwrap();
+            let told = opened_inside(&root, &file);
+            assert_eq!(told.is_ok(), want, "{name}: {told:?}");
         }
     }
 

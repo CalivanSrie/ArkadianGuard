@@ -1262,8 +1262,46 @@ pub struct BuiltIn {
     pub rule_id: String,
 }
 
+pub(crate) fn same_name_key(text: &str) -> String {
+    let fold = |text: &str| -> String {
+        text.chars()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    decomposed(&fold(&fold(&decomposed(text))))
+}
+
+#[cfg(target_os = "macos")]
+fn decomposed(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfd().collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn decomposed(text: &str) -> String {
+    text.to_owned()
+}
+
+fn compared_names(c: &Canonical, paths: PathStyle) -> Vec<String> {
+    let mut names: Vec<String> = c.local.iter().chain(&c.as_written).cloned().collect();
+    if !c.is_url {
+        names.push(c.path.clone());
+    }
+    if paths == PathStyle::MacOs {
+        let same: Vec<String> = names
+            .iter()
+            .filter(|name| !name.is_ascii())
+            .map(|name| same_name_key(name))
+            .collect();
+        names.extend(same);
+    }
+    names
+}
+
 struct Inputs<'a> {
     canonical: &'a Canonical,
+    names: &'a [String],
     raw: &'a str,
     commands: &'a [String],
     inside: bool,
@@ -1275,11 +1313,7 @@ fn rule_matches(rule: &Rule, i: &Inputs) -> bool {
     let is_match = |text: &str| rule.pattern.as_ref().is_some_and(|re| re.is_match(text));
     let c = i.canonical;
     match rule.match_kind {
-        MatchKind::Path => {
-            (!c.is_url && is_match(&c.path))
-                || c.local.as_deref().is_some_and(is_match)
-                || c.as_written.as_deref().is_some_and(is_match)
-        }
+        MatchKind::Path => i.names.iter().any(|name| is_match(name)),
         MatchKind::OutsideWorkspace => !c.is_url && !i.inside,
         MatchKind::Command => {
             i.commands.iter().any(|t| is_match(t)) || (rule.url_target && c.is_url)
@@ -3136,10 +3170,11 @@ fn judge_reading(
             .chain(c.as_written.as_deref())
             .collect()
     };
+    let compared = compared_names(c, ws.paths);
     if let Some(r) = secret_rules.iter().find(|r| {
         r.pattern
             .as_ref()
-            .is_some_and(|re| names.iter().any(|p| re.is_match(p)))
+            .is_some_and(|re| compared.iter().any(|p| re.is_match(p)))
     }) {
         return Some(format!("is blocked by {}", r.id));
     }
@@ -3158,13 +3193,8 @@ fn judge_reading(
 }
 
 pub fn names_protected_file(rules: &RuleSet, ws: &Workspace, text: &str) -> bool {
-    let c = canonicalize(text, ws);
-    let paths = if c.is_url {
-        vec![c.local]
-    } else {
-        vec![Some(c.path), c.as_written]
-    };
-    paths.into_iter().flatten().any(|path| {
+    let names = compared_names(&canonicalize(text, ws), ws.paths);
+    names.into_iter().any(|path| {
         rules.rules.iter().any(|r| {
             r.match_kind == MatchKind::Path
                 && r.pattern.as_ref().is_some_and(|re| re.is_match(&path))
@@ -3209,8 +3239,10 @@ pub(crate) fn evaluate_with_ids(
     let commands = command_forms(action);
     let command_path = command_path_issue(rules, ws, action);
     let unlisted = unlisted_command(&rules.commands, action);
+    let names = compared_names(&canonical, ws.paths);
     let inputs = Inputs {
         canonical: &canonical,
+        names: &names,
         raw: action,
         commands: &commands,
         inside: is_inside(&canonical, ws),
@@ -3899,6 +3931,33 @@ mod tests {
                 let v = decide(&ws, cmd, ".");
                 assert!(v.decision < Decision::RequireApproval, "{cmd}: {v:?}");
             }
+        }
+    }
+
+    #[test]
+    fn plat_4_built_in_rules_know_the_names_macos_takes_for_the_same() {
+        let [linux, mac] = unix();
+        for target in ["wp-con\u{fb01}g.php", ".htpa\u{df}wd", "a.tf\u{fb06}ate"] {
+            let v = decide(&mac, "read_file", target);
+            assert_eq!(v.decision, Decision::Deny, "{target}: {v:?}");
+            assert_ne!(v.rule_id, "RULE-AMBIGUOUS-PATH-BLOCK", "{target}: {v:?}");
+            assert!(names_protected_file(rules(), &mac, target), "{target}");
+            let command = format!("cat {target}");
+            let v = decide(&mac, &command, ".");
+            assert_eq!(v.rule_id, "RULE-COMMAND-PATH-APPROVAL", "{v:?}");
+            assert!(!names_protected_file(rules(), &linux, target), "{target}");
+            for (action, place) in [("read_file", target), (command.as_str(), ".")] {
+                let v = decide(&linux, action, place);
+                assert!(v.decision < Decision::RequireApproval, "{action}: {v:?}");
+            }
+        }
+        assert_eq!(
+            same_name_key("STRA\u{1e9e}E \u{212a}\u{fb06}"),
+            "strasse kst"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(same_name_key("\u{c9}"), "e\u{301}");
+            assert_eq!(same_name_key("\u{1fd3}"), same_name_key("\u{390}"));
         }
     }
 

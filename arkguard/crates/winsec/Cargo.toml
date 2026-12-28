@@ -39,6 +39,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = [
