@@ -21,8 +21,8 @@ mod reader;
 
 pub use accent::{argb_to_rgb, system_accent};
 pub use acl::{
-    AceEntry, FileSecurity, file_security, link_count, profile_folder, program_data_folder,
-    restrict_to_owner, system_folder,
+    AceEntry, FileSecurity, account_name, file_security, link_count, profile_folder,
+    program_data_folder, restrict_to_owner, system_folder,
 };
 pub use admin_file::{AdminFileError, AdminFileProblem, read_admin_file};
 pub use authenticode::signer_of;

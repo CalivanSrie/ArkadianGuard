@@ -4,7 +4,7 @@ use crate::fsutil::HALF_MADE_NAME;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -139,28 +139,37 @@ pub(super) fn open(
 }
 
 pub(super) fn opens_data(root: &Path, key: &[u8; KEY_LEN]) -> io::Result<Option<bool>> {
-    let mut tried = false;
+    let mut tried = 0;
     let mut left = MOST_BYTES_TRIED;
-    for (size, path) in whole_files_smallest_first(root)?
-        .into_iter()
-        .take(MOST_FILES_TRIED)
-    {
-        if tried && size > left {
+    for (size, path) in whole_files_smallest_first(root)? {
+        if tried == MOST_FILES_TRIED || (tried > 0 && size > left) {
             break;
         }
-        left = left.saturating_sub(size);
-        let Some(bytes) = there(fs::read(path))? else {
+        let Some(bytes) = read_if_sealed(&path)? else {
             continue;
         };
-        if !bytes.starts_with(SEAL_HEAD) {
-            continue;
-        }
         if PURPOSES.iter().any(|p| open(key, *p, &bytes).is_ok()) {
             return Ok(Some(true));
         }
-        tried = true;
+        left = left.saturating_sub(size);
+        tried += 1;
     }
-    Ok(tried.then_some(false))
+    Ok((tried > 0).then_some(false))
+}
+
+fn read_if_sealed(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let Some(mut file) = there(fs::File::open(path))? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(SEAL_HEAD.len() as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes != SEAL_HEAD {
+        return Ok(None);
+    }
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn whole_files_smallest_first(root: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
@@ -205,6 +214,26 @@ fn there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 mod tests {
     use super::*;
     use crate::digest::hmac_sha256_hex;
+
+    #[test]
+    fn plat_6_files_that_are_not_sealed_do_not_use_up_the_tries_of_a_key() {
+        let home = tempfile::tempdir().unwrap();
+        let store = home.path().join("workspaces").join("id");
+        fs::create_dir_all(&store).unwrap();
+        let sealed = seal(&KEY, Purpose::History, b"some longer text").unwrap();
+        let plain = vec![b'x'; usize::try_from(LEAST_SEALED).unwrap()];
+        assert!(plain.len() < sealed.len(), "the plain files come first");
+        for at in 0..=MOST_FILES_TRIED {
+            fs::write(store.join(format!("plain-{at}")), &plain).unwrap();
+        }
+        fs::write(store.join("history"), &sealed).unwrap();
+        assert_eq!(opens_data(home.path(), &KEY).unwrap(), Some(true));
+        assert_eq!(
+            opens_data(home.path(), &[8; KEY_LEN]).unwrap(),
+            Some(false),
+            "a wrong key is not taken for the key of an empty vault"
+        );
+    }
 
     #[test]
     fn plat_6_whether_a_key_belongs_to_a_vault_is_seen_from_the_data_in_it() {

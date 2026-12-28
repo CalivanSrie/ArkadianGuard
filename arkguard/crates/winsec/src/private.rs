@@ -37,7 +37,7 @@ impl fmt::Display for Refusal {
                 "this drive ignores who owns a file (\"Ignore ownership on this volume\"), so every user may open it",
             ),
             Refusal::ParentOpenToAll => f.write_str(
-                "other users may rename or replace what is in the folder around it (`chmod go-w` on that folder closes it to them, on macOS also `chmod -N`)",
+                "other users may rename or replace what is in the folder around it (that folder must belong to you or to root, and `chmod go-w` closes it to others, on macOS also `chmod -N`)",
             ),
             Refusal::TooLarge { most } => write!(f, "it is larger than {most} bytes"),
         }

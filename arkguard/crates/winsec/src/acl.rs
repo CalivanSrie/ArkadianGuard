@@ -27,6 +27,16 @@ pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
     imp::profile_folder()
 }
 
+#[cfg(not(windows))]
+pub fn account_name() -> Result<String, WinSecError> {
+    imp::account_name()
+}
+
+#[cfg(windows)]
+pub fn account_name() -> Result<String, WinSecError> {
+    Err(WinSecError::Unsupported)
+}
+
 pub fn system_folder() -> Result<std::path::PathBuf, WinSecError> {
     imp::system_folder()
 }
@@ -348,16 +358,54 @@ mod imp {
         Err(WinSecError::Unsupported)
     }
 
+    #[cfg(not(unix))]
+    pub fn account_name() -> Result<String, WinSecError> {
+        Err(WinSecError::Unsupported)
+    }
+
+    #[cfg(unix)]
+    struct Account {
+        name: Vec<u8>,
+        folder: Vec<u8>,
+    }
+
+    #[cfg(unix)]
+    fn failed(code: i32) -> WinSecError {
+        WinSecError::Os {
+            call: "getpwuid_r",
+            code,
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
+        use std::os::unix::ffi::OsStringExt;
+        let folder = std::ffi::OsString::from_vec(account()?.folder);
+        let folder = std::path::PathBuf::from(folder);
+        if folder.is_absolute() {
+            Ok(folder)
+        } else {
+            Err(failed(libc::ENOENT))
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn account_name() -> Result<String, WinSecError> {
+        let name = String::from_utf8_lossy(&account()?.name).into_owned();
+        if name.is_empty() {
+            Err(failed(libc::ENOENT))
+        } else {
+            Ok(name)
+        }
+    }
+
     #[cfg(unix)]
     #[allow(
         unsafe_code,
-        reason = "getpwuid_r fills a struct and a buffer that both live for the call, and its text is copied out before they go"
+        reason = "getpwuid_r fills a struct and a buffer that both live for the call, and its texts are copied out before they go"
     )]
-    pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
-        use std::os::unix::ffi::OsStrExt;
-        const CALL: &str = "getpwuid_r";
+    fn account() -> Result<Account, WinSecError> {
         const MOST_ROOM: usize = 1 << 20;
-        let failed = |code: i32| WinSecError::Os { call: CALL, code };
         let user = unsafe { libc::geteuid() };
         let mut room = vec![0 as libc::c_char; 4096];
         loop {
@@ -382,17 +430,19 @@ mod imp {
             if found.is_null() {
                 return Err(failed(libc::ENOENT));
             }
-            let folder = unsafe { (*found).pw_dir };
-            if folder.is_null() {
-                return Err(failed(libc::ENOENT));
-            }
-            let text = unsafe { std::ffi::CStr::from_ptr(folder) }.to_bytes();
-            let folder = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(text));
-            return if folder.is_absolute() {
-                Ok(folder)
-            } else {
-                Err(failed(libc::ENOENT))
+            let copied = |text: *const libc::c_char| {
+                if text.is_null() {
+                    Vec::new()
+                } else {
+                    unsafe { std::ffi::CStr::from_ptr(text) }
+                        .to_bytes()
+                        .to_vec()
+                }
             };
+            return Ok(Account {
+                name: copied(unsafe { (*found).pw_name }),
+                folder: copied(unsafe { (*found).pw_dir }),
+            });
         }
     }
 
@@ -480,6 +530,19 @@ mod unix_tests {
     #[ignore = "started by the test above with another HOME"]
     fn helper_prints_the_user_folder() {
         println!("folder={}", super::profile_folder().unwrap().display());
+    }
+
+    #[test]
+    fn plat_1_the_account_name_comes_from_the_system_off_windows() {
+        let asked = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        assert!(asked.status.success());
+        assert_eq!(
+            super::account_name().unwrap(),
+            String::from_utf8(asked.stdout).unwrap().trim_end()
+        );
     }
 
     #[test]
