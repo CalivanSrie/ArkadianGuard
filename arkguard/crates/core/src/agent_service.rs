@@ -1,6 +1,6 @@
 use crate::logs::AgentRecord;
 use crate::ops::{Env, ErrorKind, OpError};
-use arkguard_winsec::{PipeServer, pipe_bytes_waiting, pipe_connect, pipe_name};
+use arkguard_winsec::{PipeServer, WinSecError, pipe_bytes_waiting, pipe_connect, pipe_name};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -171,7 +171,19 @@ fn serve_on(name: &str, ready: impl FnOnce(&str)) -> Result<(), OpError> {
 }
 
 pub fn report(record: &AgentRecord, time_ms: u64) -> Result<bool, String> {
-    report_on(&pipe_name().map_err(|e| e.to_string())?, record, time_ms)
+    report_to(pipe_name(), record, time_ms)
+}
+
+fn report_to(
+    name: Result<String, WinSecError>,
+    record: &AgentRecord,
+    time_ms: u64,
+) -> Result<bool, String> {
+    match name {
+        Ok(name) => report_on(&name, record, time_ms),
+        Err(WinSecError::Unsupported) => Ok(false),
+        Err(other) => Err(other.to_string()),
+    }
 }
 
 fn report_on(name: &str, record: &AgentRecord, time_ms: u64) -> Result<bool, String> {
@@ -391,6 +403,23 @@ mod tests {
             exact: true,
             lowered: false,
             input_sha256: None,
+        }
+    }
+
+    #[test]
+    fn plat_1_where_no_service_can_run_a_decision_is_not_said_to_be_missing_there() {
+        let decision = record("pre-tool", Some("DENY"), "c1");
+        assert_eq!(
+            report_to(Err(WinSecError::Unsupported), &decision, 5),
+            Ok(false)
+        );
+        let failed = WinSecError::Os {
+            call: "OpenProcessToken",
+            code: 5,
+        };
+        assert!(report_to(Err(failed), &decision, 5).is_err());
+        if cfg!(not(windows)) {
+            assert_eq!(report(&decision, 5), Ok(false));
         }
     }
 

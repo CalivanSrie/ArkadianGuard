@@ -1206,7 +1206,7 @@ mod tests {
             );
             assert_eq!(told, plain, "the answer itself stays the same");
         }
-        let long = read(&Answer::Silent, &["ก".repeat(20_000)]);
+        let long = read(&Answer::Silent, &["é".repeat(20_000)]);
         let told = long["systemMessage"].as_str().unwrap();
         assert!(told.ends_with('…') && told.chars().count() < 1100);
     }
