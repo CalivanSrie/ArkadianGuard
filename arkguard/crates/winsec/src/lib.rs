@@ -1,5 +1,8 @@
 mod accent;
+#[cfg(unix)]
+mod access;
 mod acl;
+mod admin_file;
 mod authenticode;
 mod clipboard;
 mod desktop;
@@ -21,6 +24,7 @@ pub use acl::{
     AceEntry, FileSecurity, file_security, link_count, profile_folder, program_data_folder,
     restrict_to_owner, system_folder,
 };
+pub use admin_file::{AdminFileError, AdminFileProblem, read_admin_file};
 pub use authenticode::signer_of;
 pub use clipboard::{MAX_CLIPBOARD_TEXT_BYTES, PRIVATE_CLIPBOARD_FORMATS, copy_text_private};
 pub use desktop::{OnlyOne, claim_only_one, desktop_is_visible, is_claimed};

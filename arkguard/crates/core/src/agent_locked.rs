@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 
 pub const LOCKED_FOLDER: &str = "ArkadianGuard";
 pub const LOCKED_FILE: &str = "agent-policy.locked.txt";
+pub const FILE_OF_ROOT: &str = if cfg!(target_os = "macos") {
+    "/Library/Application Support/ArkadianGuard/agent-policy.locked.txt"
+} else {
+    "/etc/arkadianguard/agent-policy.locked.txt"
+};
 
 const TRUSTED_SIDS: [&str; 3] = [
     "S-1-5-32-544",
@@ -122,8 +127,57 @@ fn missing(e: &WinSecError) -> bool {
     matches!(e, WinSecError::Os { code: 2 | 3, .. })
 }
 
+impl LockedRules {
+    fn without_rules(path: &Path, state: LockedState) -> Self {
+        LockedRules {
+            file: display_path(path),
+            state,
+            rules: None,
+        }
+    }
+
+    fn not_used(path: &Path, why: String) -> Self {
+        Self::without_rules(path, LockedState::NotUsed { why })
+    }
+
+    fn from_text(path: &Path, text: &str) -> Self {
+        match agent_rules::parse_for_this_system(text, RuleSource::Locked) {
+            Ok(rules) => LockedRules {
+                file: display_path(path),
+                state: LockedState::Used {
+                    rules: rules.rules.len(),
+                },
+                rules: Some(rules),
+            },
+            Err(problems) => Self::not_used(
+                path,
+                problems
+                    .iter()
+                    .map(|p| format!("line {}: {}", p.line, p.message))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            ),
+        }
+    }
+}
+
 pub fn load() -> LockedRules {
-    load_in(arkguard_winsec::program_data_folder())
+    if cfg!(unix) {
+        load_file_of_root(Path::new(FILE_OF_ROOT))
+    } else {
+        load_in(arkguard_winsec::program_data_folder())
+    }
+}
+
+fn load_file_of_root(path: &Path) -> LockedRules {
+    match arkguard_winsec::read_admin_file(path, MAX_FILE_BYTES) {
+        Ok(None) => LockedRules::without_rules(path, LockedState::Absent),
+        Ok(Some(bytes)) => match text_of(bytes) {
+            Ok(text) => LockedRules::from_text(path, &text),
+            Err(why) => LockedRules::not_used(path, why),
+        },
+        Err(err) => LockedRules::not_used(path, err.to_string()),
+    }
 }
 
 fn load_in(program_data: Result<PathBuf, WinSecError>) -> LockedRules {
@@ -132,7 +186,7 @@ fn load_in(program_data: Result<PathBuf, WinSecError>) -> LockedRules {
         Err(WinSecError::Unsupported) => LockedRules {
             file: String::new(),
             state: LockedState::Unsupported {
-                why: "this system has no ProgramData folder — locked rules are supported on Windows only"
+                why: "this system has no ProgramData folder — locked rules are supported on Windows, Linux and macOS only"
                     .to_owned(),
             },
             rules: None,
@@ -150,19 +204,11 @@ fn load_in(program_data: Result<PathBuf, WinSecError>) -> LockedRules {
 pub fn load_from(base: &Path) -> LockedRules {
     let folder = base.join(LOCKED_FOLDER);
     let path = folder.join(LOCKED_FILE);
-    let not_used = |why: String| LockedRules {
-        file: display_path(&path),
-        state: LockedState::NotUsed { why },
-        rules: None,
-    };
+    let not_used = |why: String| LockedRules::not_used(&path, why);
     let file_sec = match arkguard_winsec::file_security(&path) {
         Ok(sec) => sec,
         Err(e) if missing(&e) => {
-            return LockedRules {
-                file: display_path(&path),
-                state: LockedState::Absent,
-                rules: None,
-            };
+            return LockedRules::without_rules(&path, LockedState::Absent);
         }
         Err(e) => return not_used(format!("cannot read its permissions: {e}")),
     };
@@ -187,25 +233,9 @@ pub fn load_from(base: &Path) -> LockedRules {
     if let Err(why) = checks {
         return not_used(why);
     }
-    let text = match read_bounded(&path) {
-        Ok(text) => text,
-        Err(why) => return not_used(why),
-    };
-    match agent_rules::parse_for_this_system(&text, RuleSource::Locked) {
-        Ok(rules) => LockedRules {
-            file: display_path(&path),
-            state: LockedState::Used {
-                rules: rules.rules.len(),
-            },
-            rules: Some(rules),
-        },
-        Err(problems) => not_used(
-            problems
-                .iter()
-                .map(|p| format!("line {}: {}", p.line, p.message))
-                .collect::<Vec<_>>()
-                .join(" · "),
-        ),
+    match read_bounded(&path) {
+        Ok(text) => LockedRules::from_text(&path, &text),
+        Err(why) => not_used(why),
     }
 }
 
@@ -218,12 +248,17 @@ fn read_bounded(path: &PathBuf) -> Result<String, String> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(format!("it is over {} KB", MAX_FILE_BYTES / 1024));
     }
+    text_of(bytes)
+}
+
+fn text_of(bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_policy::{Decision, RuleSet, Workspace, evaluate};
     use arkguard_winsec::AceEntry;
 
     const ADMINS: &str = "S-1-5-32-544";
@@ -328,6 +363,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn pol_2_a_locked_file_an_ordinary_user_made_is_not_used() {
         let base =
@@ -354,7 +390,7 @@ mod tests {
         let LockedState::Unsupported { why } = &off.state else {
             panic!("{:?}", off.state)
         };
-        assert!(why.contains("Windows only"), "{why}");
+        assert!(why.contains("Windows, Linux and macOS only"), "{why}");
         assert!(
             off.warning().unwrap().contains("not looked for"),
             "{:?}",
@@ -369,6 +405,7 @@ mod tests {
         assert!(matches!(failed.state, LockedState::NotUsed { .. }));
     }
 
+    #[cfg(windows)]
     #[test]
     fn pol_2_locked_rules_are_looked_for_in_the_real_program_data_folder() {
         let file = load().file.to_ascii_lowercase();
@@ -376,5 +413,208 @@ mod tests {
             file.ends_with("\\programdata\\arkadianguard\\agent-policy.locked.txt"),
             "{file}"
         );
+    }
+
+    #[test]
+    fn plat_7_the_folders_with_the_locked_rules_are_closed_to_the_agent() {
+        let rules = RuleSet::builtin().unwrap();
+        for (ws, folder) in [
+            (
+                Workspace::linux("/work/app", "/home/dev").unwrap(),
+                "/etc/arkadianguard",
+            ),
+            (
+                Workspace::macos("/work/app", "/Users/dev").unwrap(),
+                "/Library/Application Support/ArkadianGuard",
+            ),
+            (
+                Workspace::linux("/etc", "/home/dev").unwrap(),
+                "/etc/arkadianguard",
+            ),
+        ] {
+            let file = format!("{folder}/{LOCKED_FILE}");
+            for action in ["read_file", "write_file", "delete_file"] {
+                let verdict = evaluate(rules, &ws, action, &file);
+                assert_eq!(verdict.decision, Decision::Deny, "{action} {file}");
+            }
+            let command = format!("cp allow.txt '{file}'");
+            let verdict = evaluate(rules, &ws, &command, ".");
+            assert_eq!(verdict.decision, Decision::RequireApproval, "{command}");
+        }
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::super::*;
+        use std::process::Command;
+
+        #[test]
+        fn plat_7_locked_rules_are_looked_for_where_only_root_writes() {
+            let locked = load();
+            assert_eq!(locked.file, FILE_OF_ROOT);
+            assert!(!matches!(locked.state, LockedState::Unsupported { .. }));
+        }
+
+        #[test]
+        fn plat_7_a_locked_file_an_ordinary_user_made_is_not_used() {
+            let base =
+                std::env::temp_dir().join(format!("arkguard-locked-unix-{}", std::process::id()));
+            std::fs::create_dir_all(&base).unwrap();
+            let file = base.join(LOCKED_FILE);
+            std::fs::write(&file, "ALLOW **\n").unwrap();
+            if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) != 0 {
+                let locked = load_file_of_root(&file);
+                assert!(locked.rules.is_none());
+                let LockedState::NotUsed { why } = &locked.state else {
+                    panic!("{:?}", locked.state)
+                };
+                assert!(why.contains("root"), "{why}");
+                assert!(locked.warning().unwrap().contains("are not used"));
+            }
+            let absent = load_file_of_root(&base.join("nothing-here").join(LOCKED_FILE));
+            std::fs::remove_dir_all(&base).unwrap();
+            assert!(matches!(absent.state, LockedState::Absent));
+            assert!(absent.warning().is_none());
+        }
+
+        fn sudo(args: &[&str]) {
+            let done = Command::new("sudo").arg("-n").args(args).status().unwrap();
+            assert!(done.success(), "{args:?}");
+        }
+
+        struct Folder(&'static str);
+
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = Command::new("sudo")
+                    .args(["-n", "rm", "-r", self.0])
+                    .status();
+            }
+        }
+
+        fn put(text: &[u8]) {
+            let draft =
+                std::env::temp_dir().join(format!("arkguard-locked-draft-{}", std::process::id()));
+            std::fs::write(&draft, text).unwrap();
+            sudo(&["cp", draft.to_str().unwrap(), FILE_OF_ROOT]);
+            sudo(&["chown", "0:0", FILE_OF_ROOT]);
+            sudo(&["chmod", "644", FILE_OF_ROOT]);
+            std::fs::remove_file(&draft).unwrap();
+        }
+
+        fn why_not() -> String {
+            match load().state {
+                LockedState::NotUsed { why } => why,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        #[ignore = "makes and removes a folder of root with sudo: only for a test machine that has no locked rules"]
+        fn plat_7_rules_that_root_locked_are_used_until_someone_else_could_change_them() {
+            let folder = Path::new(FILE_OF_ROOT).parent().unwrap().to_str().unwrap();
+            assert!(!Path::new(folder).exists(), "{folder} is already there");
+            let _remove_at_the_end = Folder(folder);
+            sudo(&["mkdir", folder]);
+            sudo(&["chmod", "755", folder]);
+            assert!(matches!(load().state, LockedState::Absent));
+            put(b"DENY cmd:git push*\nDENY secret/**\n");
+            let locked = load();
+            assert!(
+                matches!(locked.state, LockedState::Used { rules: 2 }),
+                "{:?}",
+                locked.state
+            );
+            assert!(locked.warning().is_none());
+
+            let me = my_number();
+            for (undo, change, said) in [
+                (
+                    ["chmod", "644", FILE_OF_ROOT],
+                    ["chmod", "664", FILE_OF_ROOT],
+                    "permissions 664",
+                ),
+                (
+                    ["chmod", "644", FILE_OF_ROOT],
+                    ["chmod", "646", FILE_OF_ROOT],
+                    "permissions 646",
+                ),
+                (
+                    ["chmod", "755", folder],
+                    ["chmod", "777", folder],
+                    "permissions 777",
+                ),
+                (
+                    ["chown", "0", FILE_OF_ROOT],
+                    ["chown", &me, FILE_OF_ROOT],
+                    "must be owned by root",
+                ),
+                (
+                    ["chown", "0", folder],
+                    ["chown", &me, folder],
+                    "must be owned by root",
+                ),
+                (
+                    ["chmod", "644", FILE_OF_ROOT],
+                    ["chmod", "600", FILE_OF_ROOT],
+                    "cannot read",
+                ),
+                (
+                    ["chmod", "755", folder],
+                    ["chmod", "700", folder],
+                    "cannot read",
+                ),
+            ] {
+                sudo(&change);
+                let why = why_not();
+                assert!(why.contains(said), "{change:?}: {why}");
+                sudo(&undo);
+                assert!(matches!(load().state, LockedState::Used { rules: 2 }));
+            }
+
+            let for_me = format!("u:{me}:rw");
+            let (give, take_back, said) = if cfg!(target_os = "macos") {
+                (
+                    vec!["chmod", "+a", "everyone allow write", FILE_OF_ROOT],
+                    vec!["chmod", "-N", FILE_OF_ROOT],
+                    "an access list lets someone change",
+                )
+            } else {
+                (
+                    vec!["setfacl", "-m", &for_me, FILE_OF_ROOT],
+                    vec!["setfacl", "-b", FILE_OF_ROOT],
+                    "permissions 664",
+                )
+            };
+            let writes = || std::fs::OpenOptions::new().append(true).open(FILE_OF_ROOT);
+            assert!(writes().is_err());
+            sudo(&give);
+            assert!(writes().is_ok(), "the access list works on this system");
+            assert!(why_not().contains(said), "{}", why_not());
+            sudo(&take_back);
+            assert!(writes().is_err());
+            assert!(matches!(load().state, LockedState::Used { rules: 2 }));
+
+            put(b"DENY a\nMAYBE b\n");
+            assert!(why_not().contains("line 2"), "{}", why_not());
+            put(b"DENY \xff\n");
+            assert!(why_not().contains("not UTF-8"), "{}", why_not());
+            put(&b"#".repeat(MAX_FILE_BYTES + 1));
+            assert!(why_not().contains("larger than"), "{}", why_not());
+            sudo(&["rm", FILE_OF_ROOT]);
+            sudo(&["ln", "-s", "/etc/hosts", FILE_OF_ROOT]);
+            assert!(why_not().contains("is a link"), "{}", why_not());
+        }
+
+        fn my_number() -> String {
+            let file =
+                std::env::temp_dir().join(format!("arkguard-locked-uid-{}", std::process::id()));
+            std::fs::write(&file, "").unwrap();
+            let uid =
+                std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()).to_string();
+            std::fs::remove_file(&file).unwrap();
+            assert_ne!(uid, "0", "run this test as an ordinary user");
+            uid
+        }
     }
 }

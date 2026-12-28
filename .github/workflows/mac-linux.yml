@@ -57,6 +57,11 @@ jobs:
         run: cargo test --locked --no-run -p arkguard-core -p arkguard-cli -p arkguard-winsec
       - name: Tests written for this system
         run: TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-winsec --lib plat_
+      - name: Rules locked by root
+        if: always()
+        run: |
+          cargo test --locked -p arkguard-core --lib -- --ignored --exact agent_locked::tests::unix::plat_7_rules_that_root_locked_are_used_until_someone_else_could_change_them 2>&1 | tee "$RUNNER_TEMP/locked.log"
+          grep -q "^test result: ok. 1 passed" "$RUNNER_TEMP/locked.log"
       - name: Program and engine tests
         if: always()
         run: |

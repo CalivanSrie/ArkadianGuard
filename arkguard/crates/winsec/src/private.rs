@@ -79,7 +79,8 @@ pub fn write_new_private_file(
 
 #[cfg(unix)]
 mod imp {
-    use super::{HALF_MADE_FILE, PrivateError, Refusal, access};
+    use super::{HALF_MADE_FILE, PrivateError, Refusal};
+    use crate::access;
     use rustix::fs::{
         AtFlags, Mode, OFlags, RenameFlags, fchmod, linkat, openat, renameat_with, unlinkat,
     };
@@ -303,97 +304,6 @@ mod imp {
             Err(e) if !cannot(e) => Err(failed(e)),
             _ => Ok(()),
         }
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-mod access {
-    use std::fs::File;
-    use std::io;
-
-    pub(super) fn has_list(_: &File) -> io::Result<bool> {
-        Ok(false)
-    }
-
-    pub(super) fn clear_list(_: &File) -> io::Result<()> {
-        Ok(())
-    }
-
-    pub(super) fn owners_are_ignored(_: &File) -> io::Result<bool> {
-        Ok(false)
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[allow(
-    unsafe_code,
-    reason = "the access list calls of macOS take an open file that lives for the call and give a pointer that is freed once"
-)]
-mod access {
-    use std::ffi::{c_int, c_void};
-    use std::fs::File;
-    use std::io;
-    use std::os::fd::AsRawFd;
-
-    const EXTENDED: c_int = 0x0000_0100;
-    const FIRST_ENTRY: c_int = 0;
-
-    unsafe extern "C" {
-        fn acl_get_fd_np(file: c_int, kind: c_int) -> *mut c_void;
-        fn acl_set_fd_np(file: c_int, list: *mut c_void, kind: c_int) -> c_int;
-        fn acl_get_entry(list: *mut c_void, which: c_int, entry: *mut *mut c_void) -> c_int;
-        fn acl_init(count: c_int) -> *mut c_void;
-        fn acl_free(what: *mut c_void) -> c_int;
-    }
-
-    struct List(*mut c_void);
-
-    impl Drop for List {
-        fn drop(&mut self) {
-            unsafe { acl_free(self.0) };
-        }
-    }
-
-    fn none_there(err: &io::Error) -> bool {
-        matches!(
-            err.raw_os_error(),
-            Some(libc::ENOENT | libc::ENOTSUP | libc::EOPNOTSUPP)
-        )
-    }
-
-    pub(super) fn has_list(file: &File) -> io::Result<bool> {
-        let list = unsafe { acl_get_fd_np(file.as_raw_fd(), EXTENDED) };
-        if list.is_null() {
-            let err = io::Error::last_os_error();
-            return if none_there(&err) {
-                Ok(false)
-            } else {
-                Err(err)
-            };
-        }
-        let list = List(list);
-        let mut entry = std::ptr::null_mut();
-        Ok(unsafe { acl_get_entry(list.0, FIRST_ENTRY, &raw mut entry) } == 0)
-    }
-
-    pub(super) fn clear_list(file: &File) -> io::Result<()> {
-        if !has_list(file)? {
-            return Ok(());
-        }
-        let empty = unsafe { acl_init(1) };
-        if empty.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let empty = List(empty);
-        if unsafe { acl_set_fd_np(file.as_raw_fd(), empty.0, EXTENDED) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    pub(super) fn owners_are_ignored(file: &File) -> io::Result<bool> {
-        let flags = rustix::fs::fstatfs(file)?.f_flags;
-        Ok(flags & libc::MNT_IGNORE_OWNERSHIP.cast_unsigned() != 0)
     }
 }
 
