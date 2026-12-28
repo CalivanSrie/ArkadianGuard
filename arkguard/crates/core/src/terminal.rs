@@ -1298,7 +1298,7 @@ mod tests {
         assert!(split.push(&bytes[cut..]));
         split.render(rules);
         let broken = split.chunk(0);
-        assert_eq!(broken.secrets, 0, "a token cut by a line break is not seen");
+        assert_eq!(broken.secrets, 1, "a token cut by a line break is seen too");
         let mut out = Output::default();
         let mut pipe = PipeLines::default();
         let mut whole = bytes.to_vec();
