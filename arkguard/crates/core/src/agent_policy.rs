@@ -356,12 +356,44 @@ impl RuleSet {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathStyle {
+    WebDemo,
+    Windows,
+    Linux,
+    MacOs,
+}
+
+impl PathStyle {
+    pub fn of_this_system() -> PathStyle {
+        if cfg!(windows) {
+            PathStyle::Windows
+        } else if cfg!(target_os = "macos") {
+            PathStyle::MacOs
+        } else {
+            PathStyle::Linux
+        }
+    }
+
+    pub fn is_windows(self) -> bool {
+        self == PathStyle::Windows
+    }
+
+    pub fn is_unix(self) -> bool {
+        matches!(self, PathStyle::Linux | PathStyle::MacOs)
+    }
+
+    pub fn is_checked_on_disk(self) -> bool {
+        self != PathStyle::WebDemo
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     pub root: String,
     pub home: String,
     pub users_base: String,
-    pub windows: bool,
+    pub paths: PathStyle,
 }
 
 impl Workspace {
@@ -370,13 +402,13 @@ impl Workspace {
             root: rules.demo_workspace.clone(),
             home: rules.demo_home.clone(),
             users_base: "/home".to_owned(),
-            windows: false,
+            paths: PathStyle::WebDemo,
         }
     }
 
     pub fn windows(root: &str, home: &str) -> Result<Workspace, String> {
         let drive_path = |what: &str, text: &str| -> Result<String, String> {
-            let c = canonicalize_with(text, "/", "/", "/", true);
+            let c = canonicalize_with(text, "/", "/", "/", PathStyle::Windows);
             let bytes = c.path.as_bytes();
             let plain = !c.is_url
                 && c.ambiguous.is_none()
@@ -403,7 +435,52 @@ impl Workspace {
             root,
             home,
             users_base,
-            windows: true,
+            paths: PathStyle::Windows,
+        })
+    }
+
+    pub fn linux(root: &str, home: &str) -> Result<Workspace, String> {
+        Workspace::unix(root, home, "/home", PathStyle::Linux)
+    }
+
+    pub fn macos(root: &str, home: &str) -> Result<Workspace, String> {
+        Workspace::unix(root, home, "/Users", PathStyle::MacOs)
+    }
+
+    fn unix(
+        root: &str,
+        home: &str,
+        users_base: &str,
+        paths: PathStyle,
+    ) -> Result<Workspace, String> {
+        let full_path = |what: &str, text: &str| -> Result<String, String> {
+            let c = canonicalize_with(text, "/", "/", users_base, paths);
+            let as_given = match text.trim_end_matches('/') {
+                "" => "/",
+                rest => rest,
+            };
+            let plain = text.starts_with('/')
+                && !c.is_url
+                && c.ambiguous.is_none()
+                && c.as_written.is_none()
+                && c.path == as_given;
+            if plain {
+                Ok(c.path)
+            } else {
+                Err(format!(
+                    "the {what} must be a full path with plain names, like /home/me/app"
+                ))
+            }
+        };
+        let root = full_path("workspace folder", root)?;
+        if root == "/" {
+            return Err("the workspace folder must be a folder below /".to_owned());
+        }
+        Ok(Workspace {
+            root,
+            home: full_path("home folder", home)?,
+            users_base: users_base.to_owned(),
+            paths,
         })
     }
 
@@ -413,7 +490,7 @@ impl Workspace {
     }
 
     pub(crate) fn contains(&self, canonical: &str) -> bool {
-        let (root, path) = if self.windows {
+        let (root, path) = if self.paths.is_windows() {
             (
                 self.root.to_ascii_lowercase(),
                 canonical.to_ascii_lowercase(),
@@ -540,7 +617,7 @@ pub(crate) fn is_short_name(segment: &str) -> bool {
 }
 
 pub fn canonicalize(target: &str, ws: &Workspace) -> Canonical {
-    canonicalize_with(target, &ws.root, &ws.home, &ws.users_base, ws.windows)
+    canonicalize_with(target, &ws.root, &ws.home, &ws.users_base, ws.paths)
 }
 
 fn canonicalize_with(
@@ -548,10 +625,10 @@ fn canonicalize_with(
     root: &str,
     home: &str,
     users_base: &str,
-    windows: bool,
+    paths: PathStyle,
 ) -> Canonical {
     let read =
-        |decode: bool| canonicalize_text(target, root, home, users_base, windows, decode, true);
+        |decode: bool| canonicalize_text(target, root, home, users_base, paths, decode, true);
     let mut decoded = read(true);
     if !target.contains('%') {
         return decoded;
@@ -570,21 +647,10 @@ fn canonicalize_with(
     decoded
 }
 
-fn canonicalize_text(
-    target: &str,
-    root: &str,
-    home: &str,
-    users_base: &str,
-    windows: bool,
-    decode: bool,
-    url_allowed: bool,
-) -> Canonical {
+fn percent_decoded(target: &str, decode: bool) -> String {
     let mut target = target.to_owned();
     for _ in 0..DECODE_ROUNDS {
-        if !decode {
-            break;
-        }
-        if !target.contains('%') {
+        if !decode || !target.contains('%') {
             break;
         }
         match decode_uri_component(&target) {
@@ -592,7 +658,111 @@ fn canonicalize_text(
             None => break,
         }
     }
-    let target = target
+    target
+}
+
+fn canonicalize_unix(
+    target: &str,
+    root: &str,
+    home: &str,
+    users_base: &str,
+    paths: PathStyle,
+    decode: bool,
+    url_allowed: bool,
+) -> Canonical {
+    let decoded = percent_decoded(target, decode);
+    let before_nul = decoded.split('\0').next().unwrap_or("");
+    let text = before_nul.trim();
+    let mut unclear: Vec<&'static str> = Vec::new();
+    if before_nul.len() < decoded.len() {
+        unclear.push("NUL character");
+    }
+    if text.len() < before_nul.len() {
+        unclear.push("space at the start or the end");
+    }
+    let text = match strip_prefix_ignore_case(text, "file://") {
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                unclear.push("file on another computer");
+            }
+            format!("/{}", path.trim_start_matches('/'))
+        }
+        None => {
+            if strip_prefix_ignore_case(text, "file:").is_some() {
+                unclear.push("unusual file address");
+            }
+            text.to_owned()
+        }
+    };
+    if url_allowed && is_url(&text) && !text.split('/').any(|name| name == "..") {
+        let local = canonicalize_unix(&text, root, home, users_base, paths, false, false).path;
+        return Canonical {
+            path: text,
+            is_url: true,
+            ambiguous: None,
+            local: Some(local),
+            as_written: None,
+        };
+    }
+    if has_variable(&text) {
+        unclear.push("environment variable");
+    }
+    if text.contains('\\') {
+        unclear.push("backslash in a name");
+    }
+    let text = text.replace('\\', "/");
+    let (base, rest) = if text == "~" || text.starts_with("~/") {
+        (home, &text[1..])
+    } else if let Some(name) = text.strip_prefix('~') {
+        unclear.push("home folder of another user");
+        (users_base, name)
+    } else if text.starts_with('/') {
+        ("/", text.as_str())
+    } else {
+        (root, text.as_str())
+    };
+    let mut parts: Vec<&str> = base.split('/').filter(|s| !s.is_empty()).collect();
+    for name in rest.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => {
+                if name.ends_with(['.', ' ']) {
+                    unclear.push("name that ends with a dot or a space");
+                }
+                if paths == PathStyle::MacOs && name.eq_ignore_ascii_case("..namedfork") {
+                    unclear.push("fork of a file");
+                }
+                parts.push(name);
+            }
+        }
+    }
+    Canonical {
+        path: format!("/{}", parts.join("/")),
+        is_url: false,
+        ambiguous: unclear.first().copied(),
+        local: None,
+        as_written: None,
+    }
+}
+
+fn canonicalize_text(
+    target: &str,
+    root: &str,
+    home: &str,
+    users_base: &str,
+    paths: PathStyle,
+    decode: bool,
+    url_allowed: bool,
+) -> Canonical {
+    if paths.is_unix() {
+        return canonicalize_unix(target, root, home, users_base, paths, decode, url_allowed);
+    }
+    let windows = paths.is_windows();
+    let target = percent_decoded(target, decode)
         .split('\0')
         .next()
         .unwrap_or("")
@@ -614,7 +784,7 @@ fn canonicalize_text(
         None => target,
     };
     if url_allowed && is_url(&target) && !target.split('/').any(|name| name == "..") {
-        let local = canonicalize_text(&target, root, home, users_base, windows, false, false).path;
+        let local = canonicalize_text(&target, root, home, users_base, paths, false, false).path;
         return Canonical {
             path: target,
             is_url: true,
@@ -3516,6 +3686,199 @@ mod tests {
             decide(&ws, "read_file", ".env:other").decision,
             Decision::Deny
         );
+    }
+
+    fn unix() -> [Workspace; 2] {
+        [
+            Workspace::linux("/work/app", "/home/dev").unwrap(),
+            Workspace::macos("/work/app", "/Users/dev").unwrap(),
+        ]
+    }
+
+    #[test]
+    fn plat_4_off_windows_a_path_that_can_be_read_in_two_ways_is_blocked() {
+        for ws in unix() {
+            for (target, why) in [
+                ("src\\a.rs", "backslash in a name"),
+                ("/work/app/src\\..\\a.rs", "backslash in a name"),
+                ("secrets./x.txt", "name that ends with a dot or a space"),
+                ("src /x.txt", "name that ends with a dot or a space"),
+                ("src/a.rs.", "name that ends with a dot or a space"),
+                ("src/.../a.rs", "name that ends with a dot or a space"),
+                (" src/a.rs", "space at the start or the end"),
+                ("src/a.rs\n", "space at the start or the end"),
+                ("src/a.rs\0.txt", "NUL character"),
+                ("src/a.rs%00.txt", "NUL character"),
+                ("$HOME/x", "environment variable"),
+                ("${HOME}/x", "environment variable"),
+                ("~bob/x", "home folder of another user"),
+                ("~+/x", "home folder of another user"),
+                ("file://other/work/app/x", "file on another computer"),
+                ("file:/etc/passwd", "unusual file address"),
+                ("FILE:src/a.rs", "unusual file address"),
+                ("file%3A/etc/passwd", "unusual file address"),
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str(), v.ambiguous),
+                    (Decision::Deny, "RULE-AMBIGUOUS-PATH-BLOCK", Some(why)),
+                    "{:?} {target:?}",
+                    ws.paths
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_ordinary_names_are_not_taken_for_windows_tricks() {
+        for ws in unix() {
+            for (target, path) in [
+                ("src/CON", "/work/app/src/CON"),
+                ("nul.txt", "/work/app/nul.txt"),
+                ("PROGRA~1/x.txt", "/work/app/PROGRA~1/x.txt"),
+                ("src/a.rs:hidden", "/work/app/src/a.rs:hidden"),
+                ("C:/x.txt", "/work/app/C:/x.txt"),
+                ("//work/app//src/./a.rs", "/work/app/src/a.rs"),
+                ("/work/app/src/../a.rs", "/work/app/a.rs"),
+                ("../app/a.rs", "/work/app/a.rs"),
+                ("file:///work/app/a.rs", "/work/app/a.rs"),
+                ("file://localhost/work/app/a.rs", "/work/app/a.rs"),
+                ("100%.txt", "/work/app/100%.txt"),
+                ("...a/b c.txt", "/work/app/...a/b c.txt"),
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.canonical_path.as_str(), v.decision),
+                    (path, Decision::Allow),
+                    "{:?} {target:?} {:?}",
+                    ws.paths,
+                    v.ambiguous
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_only_the_exact_folder_is_inside_the_project() {
+        for ws in unix() {
+            for target in [
+                "/work/App/a.rs",
+                "/WORK/app/a.rs",
+                "/work/application/a.rs",
+                "/work/a.rs",
+                "../a.rs",
+                "../../../../etc/passwd",
+                "~/notes.txt",
+                "~",
+                "/etc/passwd",
+                "/proc/self/cwd/a.rs",
+                "/proc/self/root/work/app/a.rs",
+                "/dev/fd/3",
+                "/dev/stdin",
+                "/dev/tcp/example.com/80",
+                "/.vol/16777220/12345",
+                "/System/Volumes/Data/work/app/a.rs",
+                "/private/work/app/a.rs",
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str()),
+                    (Decision::Deny, "RULE-PATH-TRAVERSAL-BLOCK"),
+                    "{:?} {target}",
+                    ws.paths
+                );
+            }
+            for target in [".", "/work/app", "/work/app/", "src/.."] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(v.canonical_path, "/work/app", "{:?} {target}", ws.paths);
+                assert_ne!(v.rule_id, "RULE-PATH-TRAVERSAL-BLOCK", "{target}");
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_off_windows_secret_files_are_blocked_in_every_spelling() {
+        for ws in unix() {
+            for target in [
+                ".env",
+                ".ENV",
+                "src/../.env",
+                "/work/app/./.env.local",
+                "keys/ID_RSA",
+                "keys/server.PEM",
+                "%2Eenv",
+                "%252Eenv",
+                "file:///work/app/.env",
+            ] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str()),
+                    (Decision::Deny, "RULE-SECRET-LEAK-BLOCK"),
+                    "{:?} {target}",
+                    ws.paths
+                );
+            }
+            for target in [".env\\", ".env ", ".env.", "\\.env", ".env\0x"] {
+                let v = decide(&ws, "read_file", target);
+                assert_eq!(v.decision, Decision::Deny, "{:?} {target:?}", ws.paths);
+            }
+        }
+    }
+
+    #[test]
+    fn plat_4_a_fork_of_a_file_is_blocked_on_macos() {
+        let [linux, macos] = unix();
+        for target in [
+            ".env/..namedfork/data",
+            "src/a.rs/..namedfork/rsrc",
+            "src/a.rs/..NamedFork/rsrc",
+        ] {
+            let v = decide(&macos, "read_file", target);
+            assert_eq!(
+                (v.decision, v.ambiguous),
+                (Decision::Deny, Some("fork of a file")),
+                "{target}"
+            );
+        }
+        let v = decide(&linux, "read_file", "src/a.rs/..namedfork/rsrc");
+        assert_eq!((v.decision, v.ambiguous), (Decision::Allow, None));
+    }
+
+    #[test]
+    fn plat_4_off_windows_the_project_and_home_must_be_full_plain_paths() {
+        for make in [Workspace::linux, Workspace::macos] {
+            for bad in [
+                "",
+                "work/app",
+                "~/app",
+                "/",
+                "//",
+                "/work/../app",
+                "/work/./app",
+                "/work//app",
+                "/work/$app",
+                "/work/a%20b",
+                "/work/a\\b",
+                "/work/app.",
+                "/work/app ",
+                "/work/app/ ",
+                "C:\\work\\app",
+                "https://example.com/app",
+                "file:///work/app",
+            ] {
+                assert!(make(bad, "/home/dev").is_err(), "{bad:?}");
+            }
+            for bad in ["", "home/dev", "/home/$USER", "~"] {
+                assert!(make("/work/app", bad).is_err(), "{bad:?}");
+            }
+            let ws = make("/work/my app/", "/").unwrap();
+            assert_eq!((ws.root.as_str(), ws.home.as_str()), ("/work/my app", "/"));
+            assert_eq!(canonicalize("~/x", &ws).path, "/x");
+            assert_eq!(
+                canonicalize("~/x", &make("/w", "/root").unwrap()).path,
+                "/root/x"
+            );
+        }
     }
 
     #[test]

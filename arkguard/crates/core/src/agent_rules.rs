@@ -3562,7 +3562,7 @@ mod tests {
     }
 
     fn decide(ws: &Workspace, text: &str, action: &str, target: &str) -> AgentVerdict {
-        let u = user(text, ws.windows);
+        let u = user(text, ws.paths.is_windows());
         evaluate_layers(rules(), ws, &[&u], action, target)
     }
 

@@ -351,6 +351,18 @@ mod imp {
         Err(WinSecError::Unsupported)
     }
 
+    #[cfg(unix)]
+    pub fn link_count(path: &Path) -> Result<u32, WinSecError> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path)
+            .map(|meta| u32::try_from(meta.nlink()).unwrap_or(u32::MAX))
+            .map_err(|e| WinSecError::Os {
+                call: "stat",
+                code: e.raw_os_error().unwrap_or(-1),
+            })
+    }
+
+    #[cfg(not(unix))]
     pub fn link_count(_path: &Path) -> Result<u32, WinSecError> {
         Err(WinSecError::Unsupported)
     }
