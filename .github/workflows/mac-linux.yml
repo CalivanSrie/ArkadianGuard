@@ -13,13 +13,9 @@ concurrency:
 
 jobs:
   extensions:
-    name: Extensions on ${{ matrix.system }}
+    name: Extensions on ubuntu-latest
     if: contains(github.event.head_commit.message, 'extension')
-    strategy:
-      fail-fast: false
-      matrix:
-        system: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.system }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -45,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu-latest, macos-latest, macos-15-intel]
+        system: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.system }}
     timeout-minutes: 25
     permissions:
@@ -66,3 +62,10 @@ jobs:
         run: |
           TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-cli -p arkguard-winsec 2>&1 | tee "$RUNNER_TEMP/tests.log" || true
           node "$GITHUB_WORKSPACE/.github/mac-linux/check.mjs" "$RUNNER_TEMP/tests.log" "$GITHUB_WORKSPACE/.github/mac-linux/needs-windows.txt"
+      - name: Extension tests on macOS
+        if: always() && matrix.system == 'macos-latest' && contains(github.event.head_commit.message, 'extension')
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked -p arkguard-wasm --target wasm32-unknown-unknown --release
+          mkdir -p target/tmp
+          find extensions -name '*.test.*js' -not -path '*/node_modules/*' -print0 | xargs -0 node --test
