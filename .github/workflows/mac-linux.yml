@@ -36,8 +36,29 @@ jobs:
           node --version
           find extensions -name '*.test.*js' -not -path '*/node_modules/*' -print0 | xargs -0 node --test
 
+  plugin:
+    name: Plugin trial on ${{ matrix.system }}
+    if: contains(github.event.head_commit.message, 'plugin trial')
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install a plugin from an archive, without an account
+        run: |
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.302
+          node .github/mac-linux/plugin-trial.mjs
+
   program:
     name: Program on ${{ matrix.system }}
+    if: ${{ !contains(github.event.head_commit.message, 'plugin trial') }}
     strategy:
       fail-fast: false
       matrix:
