@@ -12156,6 +12156,54 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn plat_5_a_name_glued_to_an_option_or_given_as_a_folder_is_followed() {
+            let p = project();
+            std::fs::create_dir_all(p.root.join("sub/deeper")).unwrap();
+            for name in ["out", "j,1", "j=1", "sub/up", "sub/deeper/lk"] {
+                symlink(&p.outside, p.root.join(name)).unwrap();
+            }
+            std::fs::write(p.root.join("twice"), "x").unwrap();
+            for name in ["hl", "hq=x"] {
+                std::fs::hard_link(p.root.join("twice"), p.root.join(name)).unwrap();
+            }
+            let mine = parse("ALLOW cmd:*", RuleSource::User, true).unwrap();
+            for command in [
+                "grep -fout/notes.txt KEY src",
+                "grep -5fout/notes.txt KEY src",
+                "grep --file=out/notes.txt KEY src",
+                "rg -fout/notes.txt KEY src",
+                "rg --ignore-file=j,1/notes.txt KEY src",
+                "grep -5fhl KEY src",
+                "rg -0fhl KEY src",
+                "rg -fhq=x KEY src",
+                "cat j,1/notes.txt",
+                "cat j=1/notes.txt",
+                "cargo test --manifest-path=j=1/Cargo.toml",
+                "git -C sub blame up/notes.txt",
+                "git -C 's'ub blame up/notes.txt",
+                "git -C sub -C deeper -C lk blame notes.txt",
+                "tar -Csub -Cdeeper -Clk -cf - notes.txt",
+                "tar -C sub -cf - up/notes.txt",
+                "env --chdir=sub cat up/notes.txt",
+                "env -C sub cat up/notes.txt",
+                "make -C sub/up",
+                "git --git-dir=out/.git log",
+            ] {
+                let v = evaluate_on_disk(rules(), &p.ws, &[&mine], command, ".");
+                assert!(v.decision >= Decision::RequireApproval, "{command}: {v:?}");
+            }
+            for command in [
+                "git -C sub -C deeper log",
+                "rg -C 3 KEY src",
+                "grep -5n KEY src",
+                "cat src/a.rs",
+            ] {
+                let v = evaluate_on_disk(rules(), &p.ws, &[&mine], command, ".");
+                assert!(v.decision < Decision::RequireApproval, "{command}: {v:?}");
+            }
+        }
+
+        #[test]
         fn plat_5_whatever_a_real_shell_opens_under_a_deny_rule_asks() {
             let p = project();
             std::fs::write(p.root.join("src/list"), "out/notes.txt\n").unwrap();
