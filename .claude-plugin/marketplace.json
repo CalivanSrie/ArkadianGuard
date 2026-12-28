@@ -10,8 +10,8 @@
       "description": "Checks every Claude Code tool call on this computer: ask or deny, never allow. Windows only for now. Pre-release / Non-official.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/CalivanSrie/ArkadianGuard/releases/download/v0.9.0-alpha.1/arkadianguard-claude-code-0.9.0-alpha.1-win32-x64.zip",
-        "sha256": "dc40adea4191aa3fda1cb2e23869447c469208af2eccdccdf3869b60fa8a029b"
+        "url": "https://github.com/CalivanSrie/ArkadianGuard/releases/download/v0.9.1-alpha.1/arkadianguard-claude-code-0.9.1-alpha.1-win32-x64.zip",
+        "sha256": "b0359df505f2121a260919512cfb98391390c44f3438c1df6a9ee85ccc958241"
       }
     }
   ]
