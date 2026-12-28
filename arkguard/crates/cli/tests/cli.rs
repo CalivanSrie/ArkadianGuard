@@ -1139,7 +1139,7 @@ fn vlt_4_the_vault_commands_list_search_and_restore() {
         "cwd": ws,
         "tool_name": "Write",
         "tool_use_id": "w1",
-        "tool_input": {"file_path": format!("{ws}\\notes.txt"), "content": "x"},
+        "tool_input": {"file_path": ctx.ws.path().join("notes.txt"), "content": "x"},
     })
     .to_string();
     let r = run(
@@ -1268,7 +1268,7 @@ fn pol_3_the_hook_tells_the_user_that_a_broken_rules_file_is_not_used() {
         "hook_event_name": "PreToolUse",
         "cwd": ws,
         "tool_name": "Read",
-        "tool_input": {"file_path": format!("{ws}\\README.md")},
+        "tool_input": {"file_path": ctx.ws.path().join("README.md")},
     })
     .to_string();
     let hook = ["hook", "claude-code", "--workspace", ws.as_str()];
