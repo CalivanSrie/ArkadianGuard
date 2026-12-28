@@ -27,10 +27,16 @@ pub struct AdminFileError {
 impl fmt::Display for AdminFileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let place = self.place.display();
-        let first = if self.is_folder {
-            "look at what is in it"
-        } else {
-            "read what it says now"
+        let put_right = |folder_command: &str| {
+            if self.is_folder {
+                format!(
+                    "an administrator can look at what is in it and then set it: sudo {folder_command} '{place}'"
+                )
+            } else {
+                format!(
+                    "an administrator can read what it says now and then put a checked copy in its place: sudo install -o root -m 644 <checked copy> '{place}'"
+                )
+            }
         };
         match &self.why {
             AdminFileProblem::NotAFullPath => write!(f, "{place} is not a plain full path"),
@@ -39,21 +45,20 @@ impl fmt::Display for AdminFileError {
             }
             AdminFileProblem::NotAFile => write!(f, "{place} is not an ordinary file"),
             AdminFileProblem::NotAFolder => write!(f, "{place} is not a folder"),
-            AdminFileProblem::OtherOwner { owner } if self.is_folder => write!(
-                f,
-                "{place} is owned by the user with number {owner} — it must be owned by root (an administrator can {first} and then set it: sudo chown root '{place}')"
-            ),
             AdminFileProblem::OtherOwner { owner } => write!(
                 f,
-                "{place} is owned by the user with number {owner} — it must be owned by root (an administrator can {first} and then put a checked copy in its place: sudo install -o root -m 644 <checked copy> '{place}')"
+                "{place} is owned by the user with number {owner} — it must be owned by root ({})",
+                put_right("chown root")
             ),
             AdminFileProblem::OthersMayChange { mode } => write!(
                 f,
-                "users other than root may change {place} (permissions {mode:03o}) — only root may (an administrator can {first} and then set it: sudo chmod go-w '{place}')"
+                "users other than root may change {place} (permissions {mode:03o}) — only root may ({})",
+                put_right("chmod go-w")
             ),
             AdminFileProblem::AccessList => write!(
                 f,
-                "an access list lets someone change {place} — only root may (an administrator can {first} and then remove the list: sudo chmod -N '{place}')"
+                "an access list lets someone change {place} — only root may ({})",
+                put_right("chmod -N")
             ),
             AdminFileProblem::NotReadable if self.is_folder => write!(
                 f,
@@ -381,19 +386,29 @@ mod tests {
             }
             .to_string()
         };
-        let file = say(false, AdminFileProblem::OtherOwner { owner: 5 });
-        assert!(
-            file.contains("read what it says now and then put a checked copy in its place: sudo install -o root -m 644 <checked copy> '/a b/c'"),
-            "{file}"
-        );
-        assert!(!file.contains("chown"), "{file}");
-        let folder = say(true, AdminFileProblem::OtherOwner { owner: 5 });
-        assert!(
-            folder.contains("look at what is in it and then set it: sudo chown root '/a b/c'"),
-            "{folder}"
-        );
-        let open = say(false, AdminFileProblem::OthersMayChange { mode: 0o664 });
-        assert!(open.contains("read what it says now"), "{open}");
+        for command in ["chown root", "chmod go-w", "chmod -N"] {
+            let problem = || match command {
+                "chown root" => AdminFileProblem::OtherOwner { owner: 5 },
+                "chmod go-w" => AdminFileProblem::OthersMayChange { mode: 0o664 },
+                _ => AdminFileProblem::AccessList,
+            };
+            let file = say(false, problem());
+            assert!(
+                file.contains("read what it says now and then put a checked copy in its place: sudo install -o root -m 644 <checked copy> '/a b/c'"),
+                "{file}"
+            );
+            assert!(
+                !file.contains(command),
+                "whoever holds the old file open could still write to it: {file}"
+            );
+            let folder = say(true, problem());
+            assert!(
+                folder.contains(&format!(
+                    "look at what is in it and then set it: sudo {command} '/a b/c'"
+                )),
+                "{folder}"
+            );
+        }
         let closed = say(false, AdminFileProblem::NotReadable);
         assert!(
             closed.contains("sudo chmod a+rx '/a b' and sudo chmod a+r '/a b/c'"),

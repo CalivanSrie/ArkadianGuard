@@ -518,21 +518,19 @@ impl Answer {
 }
 
 fn for_the_user(warnings: &[String]) -> String {
-    let mut told = String::from("ArkadianGuard: ⚠ ");
-    let mut left = MAX_WARNING_CHARS;
+    let mut shown = String::new();
     for c in warnings.join(" · ⚠ ").chars() {
-        if left == 0 {
-            told.push('…');
-            break;
-        }
-        left -= 1;
         if c.is_control() || crate::text::is_hidden_char(c) {
-            told.extend(c.escape_unicode());
+            shown.extend(c.escape_unicode());
         } else {
-            told.push(c);
+            shown.push(c);
         }
     }
-    told
+    if let Some((end, _)) = shown.char_indices().nth(MAX_WARNING_CHARS) {
+        shown.truncate(end);
+        shown.push('…');
+    }
+    format!("ArkadianGuard: ⚠ {shown}")
 }
 
 fn text<'a>(input: &'a Value, field: &str) -> Option<&'a str> {
@@ -1206,9 +1204,11 @@ mod tests {
             );
             assert_eq!(told, plain, "the answer itself stays the same");
         }
-        let long = read(&Answer::Silent, &["é".repeat(20_000)]);
-        let told = long["systemMessage"].as_str().unwrap();
-        assert!(told.ends_with('…') && told.chars().count() < 1100);
+        for long in ["é", "\u{1b}"] {
+            let long = read(&Answer::Silent, &[long.repeat(20_000)]);
+            let told = long["systemMessage"].as_str().unwrap();
+            assert!(told.ends_with('…') && told.chars().count() < 1100);
+        }
     }
 
     fn fixture(name: &str) -> Vec<u8> {

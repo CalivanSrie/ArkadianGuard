@@ -262,7 +262,7 @@ mod keeper {
                 Some(_) => std::thread::sleep(KEY_READ_WAIT),
                 None if opens_data(root, key).map_err(io_error)? == Some(false) => {
                     return unusable(
-                        "it is the key of another vault (none of the snapshots here opens with it) · put back the key that belongs to this vault, and delete no key file until the old snapshots open again",
+                        "it is the key of another vault (none of the snapshots tried here opens with it) · put back the key that belongs to this vault, and delete no key file until the old snapshots open again",
                     );
                 }
                 None => {
@@ -568,7 +568,7 @@ mod tests {
         put_key_file(&root.join(KEY_FILE), &foreign);
         let refused = VaultKey::open_or_create(&root).unwrap_err().to_string();
         assert!(
-            refused.contains("none of the snapshots here opens with it"),
+            refused.contains("none of the snapshots tried here opens with it"),
             "{refused}"
         );
         assert!(!root.join(ID_FILE).exists(), "a wrong key gets no mark");

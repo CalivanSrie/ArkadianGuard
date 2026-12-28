@@ -715,6 +715,7 @@ pub struct HookView {
     pub lowered: bool,
     pub redacted: Vec<String>,
     pub warnings: Vec<String>,
+    pub asides: Vec<String>,
     pub vault: Vec<VaultEvent>,
     #[serde(skip)]
     pub answer: Answer,
@@ -944,7 +945,7 @@ fn record_hook(
     if let Some(record) = logged
         && let Err(e) = report(&record)
     {
-        view.warnings.push(format!(
+        view.asides.push(format!(
             "this decision is in the agent log but was not shown live ({e})"
         ));
     }
@@ -1138,6 +1139,7 @@ fn checked_or_withheld(
         lowered: false,
         redacted: vec!["check-failed".to_owned()],
         warnings: vec![why.clone()],
+        asides: Vec::new(),
         vault: Vec::new(),
         answer: Answer::Replace(
             withheld_output(input),
@@ -1199,6 +1201,7 @@ fn bare_view(call: &HookCall) -> HookView {
         lowered: false,
         redacted: Vec::new(),
         warnings: Vec::new(),
+        asides: Vec::new(),
         vault: Vec::new(),
         answer: Answer::Silent,
         what: String::new(),
@@ -1600,6 +1603,7 @@ fn decide_with(
         lowered: false,
         redacted: Vec::new(),
         warnings: Vec::new(),
+        asides: Vec::new(),
         vault: Vec::new(),
         answer,
         what,
@@ -4144,6 +4148,7 @@ mod tests {
             lowered: false,
             redacted: Vec::new(),
             warnings: Vec::new(),
+            asides: Vec::new(),
             vault: Vec::new(),
             answer: Answer::Ask("why".to_owned()),
             what: String::new(),
@@ -5212,6 +5217,7 @@ mod tests {
             lowered: false,
             redacted: Vec::new(),
             warnings: Vec::new(),
+            asides: Vec::new(),
             vault: Vec::new(),
             answer: Answer::Silent,
             what,
@@ -5661,8 +5667,13 @@ mod tests {
         });
         assert_eq!(lock_was_free, Some(true));
         assert!(
-            view.warnings.iter().any(|w| w.contains("not shown live")),
+            view.asides.iter().any(|w| w.contains("not shown live")),
             "{:?}",
+            view.asides
+        );
+        assert!(
+            view.warnings.is_empty(),
+            "a live view that fails is not repeated in the chat at every call: {:?}",
             view.warnings
         );
         let held = writing();

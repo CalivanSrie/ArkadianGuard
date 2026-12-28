@@ -1,5 +1,6 @@
 use super::{FILE_KEY_HEAD, KEY_LEN, Key, Purpose, STORES, VaultError};
 use crate::digest::hmac_sha256_bytes;
+use crate::fsutil::HALF_MADE_NAME;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use std::fs;
@@ -13,7 +14,10 @@ const PURPOSES: [Purpose; 4] = [
     Purpose::Blob,
     Purpose::Journal,
 ];
-const MOST_TRIED: usize = 1000;
+const MOST_FILES_TRIED: usize = 1000;
+const MOST_BYTES_TRIED: u64 = 64 * 1024 * 1024;
+const TAG_LEN: usize = 16;
+const LEAST_SEALED: u64 = (SEAL_HEAD.len() + NONCE_LEN + TAG_LEN) as u64;
 
 const CHECK_LEN: usize = 16;
 const CHECK_DOMAIN: &[u8] = b"ArkadianGuard/vault/key-file/check/v1";
@@ -135,8 +139,33 @@ pub(super) fn open(
 }
 
 pub(super) fn opens_data(root: &Path, key: &[u8; KEY_LEN]) -> io::Result<Option<bool>> {
+    let mut tried = false;
+    let mut left = MOST_BYTES_TRIED;
+    for (size, path) in whole_files_smallest_first(root)?
+        .into_iter()
+        .take(MOST_FILES_TRIED)
+    {
+        if tried && size > left {
+            break;
+        }
+        left = left.saturating_sub(size);
+        let Some(bytes) = there(fs::read(path))? else {
+            continue;
+        };
+        if !bytes.starts_with(SEAL_HEAD) {
+            continue;
+        }
+        if PURPOSES.iter().any(|p| open(key, *p, &bytes).is_ok()) {
+            return Ok(Some(true));
+        }
+        tried = true;
+    }
+    Ok(tried.then_some(false))
+}
+
+fn whole_files_smallest_first(root: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     let mut folders: Vec<PathBuf> = STORES.map(|store| root.join(store)).into();
-    let mut tried = 0;
+    let mut files = Vec::new();
     while let Some(folder) = folders.pop() {
         let Some(entries) = there(fs::read_dir(folder))? else {
             continue;
@@ -147,25 +176,22 @@ pub(super) fn opens_data(root: &Path, key: &[u8; KEY_LEN]) -> io::Result<Option<
             if kind.is_dir() {
                 folders.push(entry.path());
             }
-            if !kind.is_file() {
+            let half_made = entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(HALF_MADE_NAME.as_bytes());
+            if !kind.is_file() || half_made {
                 continue;
             }
-            let Some(bytes) = there(fs::read(entry.path()))? else {
-                continue;
-            };
-            if !bytes.starts_with(SEAL_HEAD) {
-                continue;
-            }
-            if PURPOSES.iter().any(|p| open(key, *p, &bytes).is_ok()) {
-                return Ok(Some(true));
-            }
-            tried += 1;
-            if tried == MOST_TRIED {
-                return Ok(Some(false));
+            if let Some(meta) = there(entry.metadata())?
+                && meta.len() >= LEAST_SEALED
+            {
+                files.push((meta.len(), entry.path()));
             }
         }
     }
-    Ok((tried > 0).then_some(false))
+    files.sort_unstable();
+    Ok(files)
 }
 
 fn there<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -200,6 +226,15 @@ mod tests {
         let agent = root.join("agent").join("id");
         fs::create_dir_all(&agent).unwrap();
         fs::write(deep.join("cut"), SEAL_HEAD).unwrap();
+        let half_made = format!("{HALF_MADE_NAME}1");
+        fs::write(deep.join(half_made), [SEAL_HEAD, &[0; 60]].concat()).unwrap();
+        assert_eq!(
+            opens_data(root, &KEY).unwrap(),
+            None,
+            "a file that was never finished says nothing about the key"
+        );
+        fs::write(deep.join("damaged"), [SEAL_HEAD, &[0; 60]].concat()).unwrap();
+        assert_eq!(opens_data(root, &KEY).unwrap(), Some(false));
         fs::write(
             agent.join("kept"),
             seal(&KEY, Purpose::Blob, b"text").unwrap(),

@@ -940,7 +940,7 @@ fn dispatch(env: &Env, p: &Parsed) -> Result<u8, OpError> {
                 return Ok(settle_hook(output::EXIT_HOOK_BLOCK));
             }
             settle_hook(0);
-            for warning in &o.warnings {
+            for warning in o.warnings.iter().chain(&o.asides) {
                 note(&format!("⚠ {warning}"));
             }
             0
