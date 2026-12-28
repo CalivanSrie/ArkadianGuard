@@ -84,7 +84,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 ## 🤝 Help wanted
 
-- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles and passes its tests on both. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
+- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles on both and most of its tests pass there; the encrypted vault is the largest part that still needs Windows. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
 - **A secret or a command it misses.** [Suggest a rule](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose) with a made-up example. This is the most useful thing you can send, and it needs no code
 - **Bugs and ideas** are welcome as issues too. Pull requests from outside are not accepted for now; [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
 

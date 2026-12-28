@@ -47,6 +47,6 @@ pwsh -NoProfile -File scripts\check.ps1
 
 It runs the formatter, `clippy`, every Rust test, the extension tests in Node, and the license and advisory checks. The last two need `cargo install cargo-deny cargo-audit`. One step compiles the program for macOS and Linux and needs `rustup target add x86_64-unknown-linux-gnu aarch64-apple-darwin`.
 
-On macOS and Linux, `cargo test --locked --workspace` and the extension tests run too, but the program itself refuses to run there.
+On macOS and Linux the extension tests pass and `cargo test --locked --workspace` runs, but about 125 Rust tests fail there because they need Windows, most of them for the encrypted vault. The program itself refuses to run there.
 
 Test names start with the rule they prove, for example `red_4_…` for redaction or `agp_13_…` for the agent policy. The code has no comments on purpose: names and tests say what it does.

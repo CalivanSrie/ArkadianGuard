@@ -24,7 +24,7 @@ For Windows x64. **Please update from `0.9.0-alpha.1`**: this version hides secr
 
 - In VS Code, the message after a check starts with "Not everything was checked" when a part could not be checked, so it is not cut off
 - The task list tools of Claude Code no longer ask, because they touch no files and run no commands
-- The program compiles and passes its tests on macOS and Linux. It still refuses to run there until every part is as strict as on Windows
+- The program compiles on macOS and Linux, and most of its tests pass there (821; 125 still need Windows, most of them because of the encrypted vault). It refuses to run there until every part is as strict as on Windows
 - The Extensions Privacy Notice is version 5 and covers every `0.9` version. What is read and kept is the same
 
 ### Removed
