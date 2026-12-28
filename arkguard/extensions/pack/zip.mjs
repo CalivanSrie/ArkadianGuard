@@ -7,6 +7,9 @@ const VERSION = 20;
 const UTF8 = 0x0800;
 const DEFLATE = 8;
 const FIXED_DATE = 0x0021;
+const MADE_ON_UNIX = 3 << 8;
+const ORDINARY_FILE = 0o100000;
+const UNIX_MODES = new Set([0o644, 0o755]);
 const MAX_ENTRIES = 0xffff;
 const MAX_BYTES = 0xffffffff;
 
@@ -37,12 +40,13 @@ function checkName(name, seen, folders) {
   }
 }
 
-function header(signature, name, body, packed) {
+function header(signature, name, body, packed, mode) {
   const local = signature === LOCAL;
   const fields = Buffer.alloc(local ? 30 : 46);
   let at = fields.writeUInt32LE(signature, 0);
   if (!local) {
-    at = fields.writeUInt16LE(VERSION, at);
+    at = fields.writeUInt16LE(mode === undefined ? VERSION : MADE_ON_UNIX | VERSION, at);
+    fields.writeUInt32LE(mode === undefined ? 0 : (ORDINARY_FILE | mode) * 0x10000, 38);
   }
   at = fields.writeUInt16LE(VERSION, at);
   at = fields.writeUInt16LE(UTF8, at);
@@ -68,10 +72,13 @@ export function zip(files) {
   let offset = 0;
   for (const file of sorted) {
     checkName(file.name, seen, folders);
+    if (file.mode !== undefined && !UNIX_MODES.has(file.mode)) {
+      throw new Error(`${file.name} asks for permissions that no file of a package has`);
+    }
     const name = Buffer.from(file.name, "utf8");
     const body = Buffer.from(file.bytes);
     const packed = deflateRawSync(body, { level: 9 });
-    const central = header(CENTRAL, name, body, packed);
+    const central = header(CENTRAL, name, body, packed, file.mode);
     central.writeUInt32LE(offset, 42);
     locals.push(header(LOCAL, name, body, packed), name, packed);
     centrals.push(central, name);

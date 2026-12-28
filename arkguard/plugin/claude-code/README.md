@@ -1,12 +1,12 @@
 # ArkadianGuard plugin for Claude Code
 
-Status: **Pre-release / Non-official** (`0.9.1-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
+Status: **Pre-release / Non-official** (`0.9.2-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
 
 It runs on your own computer and sends nothing to the developer. **It is an aid and does not catch everything. Check your text yourself before you send it; what you send, run or allow is your responsibility.** It comes as it is, without warranty (`legal/TERMS-OF-USE.md`).
 
 The plugin runs `arkguard hook claude-code` on every tool call of every Claude Code session where it is enabled:
 
-- PreToolUse `*`: silent, ask or deny — never allow (CC-4)
+- PreToolUse `*`: silent, ask or deny — never allow (CC-4) · when your rules file cannot be used, a warning shows in the chat at every call; when rules that an administrator locked for the computer cannot be used, every call that the rules check and would let through asks too (AGP-11)
 - PostToolUse `*`: secrets that ArkadianGuard recognises are replaced in the result before Claude reads it (CC-11; what is and is not recognised is listed below); a check that fails withholds the whole result (CC-10)
 - PostToolUseFailure `*`: a note when the error text holds a secret (it cannot be replaced)
 
