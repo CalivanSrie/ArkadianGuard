@@ -56,6 +56,34 @@ jobs:
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.302
           node .github/mac-linux/plugin-trial.mjs
 
+  static:
+    name: Static program on ubuntu-latest
+    if: contains(github.event.head_commit.message, 'plugin trial')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: arkguard
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Tests written for this system, in a static program
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          TMPDIR="$RUNNER_TEMP" cargo test --locked --no-fail-fast -p arkguard-core -p arkguard-winsec --lib plat_
+      - name: The program needs nothing from the system
+        run: |
+          cargo build --locked -p arkguard-cli
+          file target/x86_64-unknown-linux-musl/debug/arkguard
+          docker run --rm -v "$PWD/target/x86_64-unknown-linux-musl/debug/arkguard:/arkguard:ro" alpine:3 /arkguard --version
+          docker run --rm -v "$PWD/target/x86_64-unknown-linux-musl/debug/arkguard:/arkguard:ro" debian:stable-slim /arkguard --version
+
   program:
     name: Program on ${{ matrix.system }}
     if: ${{ !contains(github.event.head_commit.message, 'plugin trial') }}
