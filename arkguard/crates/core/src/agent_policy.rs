@@ -2494,10 +2494,19 @@ fn quote_kind(ch: char) -> Option<bool> {
 }
 
 fn shell_words(action: &str, shell: Shell) -> Vec<Word> {
-    words_in_every_dash(action, |text| shell_text(text, shell))
+    let mut out = words_in_every_dash(action, |text| shell_text(text, shell, false));
+    if shell == Shell::PowerShell && action.contains(',') {
+        let first = out.last().map_or(0, |w| w.command + 1);
+        let listed = words_in_every_dash(action, |text| shell_text(text, shell, true));
+        out.extend(listed.into_iter().map(|w| Word {
+            command: first + w.command,
+            ..w
+        }));
+    }
+    out
 }
 
-fn shell_text(text: &str, shell: Shell) -> Vec<Word> {
+fn shell_text(text: &str, shell: Shell, lists: bool) -> Vec<Word> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut quoted = false;
@@ -2604,10 +2613,12 @@ fn shell_text(text: &str, shell: Shell) -> Vec<Word> {
             flush(&mut word, &mut quoted, &mut program, command);
             program = None;
             command += 1;
-        } else if match shell {
-            Shell::Bash => matches!(ch, ' ' | '\t'),
-            Shell::PowerShell => ch.is_whitespace(),
-        } {
+        } else if lists && ch == ','
+            || match shell {
+                Shell::Bash => matches!(ch, ' ' | '\t'),
+                Shell::PowerShell => ch.is_whitespace(),
+            }
+        {
             flush(&mut word, &mut quoted, &mut program, command);
         } else {
             word.push(ch);
