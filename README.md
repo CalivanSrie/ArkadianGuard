@@ -8,20 +8,31 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-status)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-status)
-[![Extensions: first release in preparation](https://img.shields.io/badge/extensions-first%20release%20in%20preparation-8A63D2)](#-direction-from-desktop-program-to-extensions)
+[![Release: 0.9.0-alpha.1](https://img.shields.io/badge/release-0.9.0--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1)
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
 **[🧭 See where ArkadianGuard is going](#-direction-from-desktop-program-to-extensions)**
 
-[Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [Credits](#-credits) · [License](#-license)
+[Install](#-install) · [Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [Credits](#-credits) · [License](#-license)
 
 </div>
 
 ArkadianGuard checks what an AI wants to do before it touches real work: the commands and file edits an AI agent asks for, the code it writes, and the text you are about to send to an AI chat. Every decision comes from rules you can read and tests that run, not from another AI.
 
 > [!IMPORTANT]
-> ArkadianGuard is a **pre-release** project. There are no downloads yet: the first version, `0.9.0-alpha.1`, is built and tested and is being prepared for release. The code is published here phase by phase, as each extension becomes ready.
+> ArkadianGuard is a **pre-release** project. The first version, `0.9.0-alpha.1`, is out for the **Claude Code plugin** on Windows: see [Install](#-install). The editor extension follows in the extension stores. The source code will be published here phase by phase.
+
+## 🚀 Install
+
+**Claude Code plugin** (Windows x64). In Claude Code:
+
+```text
+/plugin marketplace add CalivanSrie/ArkadianGuard
+/plugin install arkguard@arkadianguard
+```
+
+Then accept the terms and set up your project: the first message from ArkadianGuard shows the full command to copy. Until the terms are accepted, every tool call is blocked. The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) has the files, their SHA-256 and how to check the signature.
 
 ## ✨ Features
 
@@ -70,7 +81,7 @@ ArkadianGuard started as a desktop program with its own screen. It is now a set 
 
 | Phase | Extension | What it filters | Status |
 |---|---|---|---|
-| A | 🤖 **Claude Code plugin** | Tool calls of the agent before they run, results of successful tool calls before the model sees them, copies of files before the agent's write tools change them | ✅ Built and tried in Claude Code · release in preparation |
+| A | 🤖 **Claude Code plugin** | Tool calls of the agent before they run, results of successful tool calls before the model sees them, copies of files before the agent's write tools change them | ✅ Built and tried in Claude Code · [pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) |
 | B | 🧩 **Editor extension** for VS Code and Antigravity IDE | Changes the AI made in the workspace, secrets and hidden characters in the editor, snapshots with rollback | ✅ Built and tried in VS Code 1.151 and Antigravity IDE 2.10 · release in preparation |
 | C | 🌐 **Browser extension** (Chrome and Edge first) | Text, pastes and plain-text files before they leave the page of an AI chat site: ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | ✅ Built and tried on the 8 sites in Chrome · store release later |
 
@@ -93,7 +104,7 @@ The earlier desktop screen and its installer are paused while the work focuses o
 4. ✅ **Phase B**: one editor extension for VS Code and Antigravity IDE that calls the same engine and shows the same answers as the command line
 5. ✅ **Phase C**: browser extension for 8 AI chat sites, each site read live before it was listed
 6. ✅ Trial of each extension in the real tools on Windows
-7. 🔄 First pre-release, `0.9.0-alpha.1`: the Claude Code plugin from this repository, the editor extension from the Visual Studio Marketplace and Open VSX
+7. 🔄 First pre-release, `0.9.0-alpha.1`: the Claude Code plugin from this repository (out), the editor extension from the Visual Studio Marketplace and Open VSX (next)
 8. Browser extension in the Chrome and Edge stores
 9. `/arkguard` commands for the Claude Code plugin
 10. macOS and Linux builds of the command line, when a phase needs them
@@ -101,7 +112,7 @@ The earlier desktop screen and its installer are paused while the work focuses o
 The order of the open steps may change as each phase is checked.
 
 > [!TIP]
-> Want to follow along? Watch this repository with **Watch → Custom → Releases** to hear when the first extension is published.
+> Want to follow along? Watch this repository with **Watch → Custom → Releases** to hear about new releases.
 
 ## ⚖️ Principles
 
@@ -119,7 +130,7 @@ The order of the open steps may change as each phase is checked.
 - Version `0.9.0-alpha.1`, **pre-release** (there is no official release yet)
 - The engine is written in Rust 1.99 and runs on Windows; the browser extension and the editor scan use its WebAssembly build
 - The three extensions are built, pass their tests and have been tried in the real tools: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome
-- No build is offered for download yet
+- Download: the Claude Code plugin, from [Releases](https://github.com/CalivanSrie/ArkadianGuard/releases). The editor extension and the browser extension are not in the stores yet
 - Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.com](https://arkadianguard.com)
 
 ## 🙏 Credits
