@@ -19,6 +19,10 @@ const NO_EFFECT_TOOLS: &[&str] = &[
     "KillShell",
     "TaskOutput",
     "TaskStop",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
     "ToolSearch",
     "Skill",
 ];
@@ -1146,6 +1150,42 @@ mod tests {
                 .join(name),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn cc_1_the_task_list_of_claude_code_needs_no_question_and_tools_that_act_do() {
+        for (tool, input) in [
+            (
+                "TaskCreate",
+                json!({"subject": "Fix the login", "description": "x"}),
+            ),
+            (
+                "TaskUpdate",
+                json!({"taskId": "1", "status": "in_progress"}),
+            ),
+            ("TaskList", json!({})),
+            ("TaskGet", json!({"taskId": "1"})),
+        ] {
+            assert_eq!(call(tool, input), Plan::NoEffect, "{tool}");
+        }
+        for tool in [
+            "Monitor",
+            "REPL",
+            "Workflow",
+            "CronCreate",
+            "ScheduleWakeup",
+            "SendMessage",
+            "EnterWorktree",
+            "LSP",
+            "taskcreate",
+            "TaskCreate ",
+            "mcp__x__TaskCreate",
+        ] {
+            assert!(
+                matches!(call(tool, json!({"command": "ls"})), Plan::Ask(_)),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

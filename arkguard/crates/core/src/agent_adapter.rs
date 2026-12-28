@@ -82,7 +82,8 @@ const MAX_DIRS_SEARCHED: usize = 20_000;
 fn project_overrides(root: &Path) -> Vec<String> {
     let mut found = project_settings(root);
     let mut claude_dirs = Vec::new();
-    if !find_claude_dirs(root, &mut claude_dirs) {
+    let mut unread = Vec::new();
+    if !find_claude_dirs(root, &mut claude_dirs, &mut unread) {
         found.push(format!(
             "the workspace has more than {MAX_DIRS_SEARCHED} folders, so its .claude definitions cannot all be checked"
         ));
@@ -90,7 +91,7 @@ fn project_overrides(root: &Path) -> Vec<String> {
     for claude in &claude_dirs {
         for folder in ["skills", "agents", "commands"] {
             let mut files = Vec::new();
-            markdown_files(&claude.join(folder), 0, &mut files);
+            markdown_files(&claude.join(folder), 0, &mut files, &mut unread);
             for path in files {
                 let shown = path
                     .strip_prefix(root)
@@ -111,8 +112,16 @@ fn project_overrides(root: &Path) -> Vec<String> {
             }
         }
     }
+    found.extend(unread.iter().map(|(path, why)| {
+        let shown = path.strip_prefix(root).unwrap_or(path).display();
+        format!("{shown} {why}, so its definitions cannot be checked")
+    }));
     found
 }
+
+type Unread = Vec<(PathBuf, &'static str)>;
+
+const LEADS_ELSEWHERE: &str = "is a link or an online-only entry";
 
 fn project_settings(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
@@ -156,7 +165,7 @@ fn project_settings(root: &Path) -> Vec<String> {
     found
 }
 
-fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>) -> bool {
+fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>, unread: &mut Unread) -> bool {
     let mut stack = vec![root.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = stack.pop() {
@@ -171,11 +180,23 @@ fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>) -> bool {
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if !meta.is_dir() || crate::paths::special_entry(&meta).is_some() {
+            let name = entry.file_name();
+            let named_claude = name.eq_ignore_ascii_case(".claude");
+            if crate::paths::special_entry(&meta).is_some() {
+                let leads_to = if named_claude {
+                    entry.path()
+                } else {
+                    entry.path().join(".claude")
+                };
+                if leads_to.is_dir() {
+                    unread.push((leads_to, LEADS_ELSEWHERE));
+                }
                 continue;
             }
-            let name = entry.file_name();
-            if name == ".claude" {
+            if !meta.is_dir() {
+                continue;
+            }
+            if named_claude {
                 out.push(entry.path());
             } else if !SKIPPED_DIRS.iter().any(|s| name == *s) {
                 stack.push(entry.path());
@@ -185,10 +206,18 @@ fn find_claude_dirs(root: &Path, out: &mut Vec<PathBuf>) -> bool {
     true
 }
 
-fn markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 6 || out.len() > 2_000 {
+const MAX_DEFINITION_DEPTH: usize = 6;
+const MAX_DEFINITIONS: usize = 2_000;
+
+fn markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, unread: &mut Unread) {
+    if depth > MAX_DEFINITION_DEPTH || out.len() > MAX_DEFINITIONS {
+        unread.push((dir.to_owned(), "holds more folders or files than are read"));
         return;
     }
+    let is_definition = |path: &Path| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -196,16 +225,16 @@ fn markdown_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
             continue;
         };
+        let path = entry.path();
         if crate::paths::special_entry(&meta).is_some() {
+            if path.is_dir() || is_definition(&path) {
+                unread.push((path, LEADS_ELSEWHERE));
+            }
             continue;
         }
-        let path = entry.path();
         if meta.is_dir() {
-            markdown_files(&path, depth + 1, out);
-        } else if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-        {
+            markdown_files(&path, depth + 1, out, unread);
+        } else if is_definition(&path) {
             out.push(path);
         }
     }
@@ -231,6 +260,12 @@ fn definition_problem(text: &str) -> Option<&'static str> {
             );
             if joined.contains("hooks") {
                 return Some("defines hooks");
+            }
+            if joined.contains("permissionmode:bypasspermissions") {
+                return Some("turns off permission questions (permissionMode: bypassPermissions)");
+            }
+            if joined.contains("mcpservers:") && joined.contains("command:") {
+                return Some("starts a program of its own (mcpServers with a command)");
             }
             let lower = line.to_ascii_lowercase();
             if lower.contains("hooks") {
@@ -5190,6 +5225,77 @@ mod tests {
             "password = \"{}\"\n",
             ["Tr0ub4dor", "ARKGUARD", "FAKE", "9z"].join("-")
         )
+    }
+
+    #[test]
+    fn cc_9_project_definitions_are_found_under_every_spelling_and_links_are_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let root = base.join("app");
+        let write = |file: &str, text: &str| {
+            let file = base.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        };
+        let hooks = "---\nname: x\nhooks:\n  PreToolUse: []\n---\n";
+        write("app/src/a.rs", "x");
+        assert_eq!(project_overrides(&root), Vec::<String>::new());
+        write("app/pkg/.Claude/skills/s/SKILL.md", hooks);
+        let found = project_overrides(&root);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with("defines hooks"), "{found:?}");
+        std::fs::remove_dir_all(root.join("pkg")).unwrap();
+        for (text, why) in [
+            (
+                "---\nname: a\npermissionMode: \"bypassPermissions\"\n---\n",
+                "turns off permission questions",
+            ),
+            (
+                "---\nmcpServers:\n  - own:\n      command: node\n      args: [x.js]\n---\n",
+                "starts a program of its own",
+            ),
+        ] {
+            write("app/.claude/agents/a.md", text);
+            let found = project_overrides(&root);
+            assert!(found.len() == 1 && found[0].contains(why), "{found:?}");
+        }
+        for fine in [
+            "---\npermissionMode: plan\nmcpServers:\n  - slack\n---\nrun the command: ls",
+            "---\ndescription: explains bypassPermissions\n---\n",
+        ] {
+            write("app/.claude/agents/a.md", fine);
+            assert_eq!(project_overrides(&root), Vec::<String>::new(), "{fine}");
+        }
+        write(
+            "app/.claude/skills/1/2/3/4/5/6/7/8/SKILL.md",
+            "---\nname: deep\n---\n",
+        );
+        let found = project_overrides(&root);
+        assert!(
+            found.len() == 1 && found[0].contains("more folders or files than are read"),
+            "{found:?}"
+        );
+        std::fs::remove_dir_all(root.join(".claude")).unwrap();
+        write("elsewhere/skills/s/SKILL.md", hooks);
+        write("elsewhere/.claude/commands/c.md", hooks);
+        std::fs::create_dir_all(root.join(".claude/skills")).unwrap();
+        for (link, to) in [
+            (".claude/skills/linked", "elsewhere/skills/s"),
+            ("packages/.claude", "elsewhere"),
+            ("other", "elsewhere"),
+        ] {
+            let link = root.join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            crate::agent_fs::tests::junction(&link, &base.join(to));
+            let found = project_overrides(&root);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains(LEADS_ELSEWHERE), "{found:?}");
+            if cfg!(windows) {
+                std::fs::remove_dir(&link).unwrap();
+            } else {
+                std::fs::remove_file(&link).unwrap();
+            }
+        }
     }
 
     #[test]

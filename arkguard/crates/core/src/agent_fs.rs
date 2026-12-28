@@ -10541,7 +10541,7 @@ pub fn check_paths(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::agent_policy::RuleSource;
     use crate::agent_rules::parse;
@@ -10551,12 +10551,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn junction(link: &Path, target: &Path) {
+    pub(crate) fn junction(link: &Path, target: &Path) {
         std::os::unix::fs::symlink(target, link).unwrap();
     }
 
     #[cfg(windows)]
-    fn junction(link: &Path, target: &Path) {
+    pub(crate) fn junction(link: &Path, target: &Path) {
         use std::os::windows::process::CommandExt;
         let ok = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
