@@ -1719,9 +1719,14 @@ pub fn agent_rules(o: &RulesView) -> Human {
                 h.line(rule_line(r));
             }
         }
-        LockedState::NotUsed { why } => h.err.push(format!(
-            "⚠ the locked agent rules in {} are not used: {why}",
-            o.locked_file
+        LockedState::NotUsed { why, file_is_there } => h.err.push(format!(
+            "⚠ the locked agent rules in {} are not used: {why}{}",
+            o.locked_file,
+            if *file_is_there {
+                " · until this is put right, nothing an AI agent does that the rules check is let through without asking"
+            } else {
+                ""
+            }
         )),
         LockedState::Unsupported { why } => h.err.push(format!(
             "⚠ the locked agent rules are not looked for: {why}"

@@ -1380,11 +1380,12 @@ mod tests {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BM_CLICK, FindWindowW, GUITHREADINFO, GetClientRect, GetDlgItem, GetGUIThreadInfo,
-        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        PW_RENDERFULLCONTENT, PostMessageW, PostThreadMessageW, SB_BOTTOM, SB_PAGEDOWN, SC_CLOSE,
-        SW_MINIMIZE, SW_RESTORE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos,
-        ShowWindowAsync, WA_ACTIVE, WA_CLICKACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-        WM_GETFONT, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_VSCROLL,
+        GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, PW_RENDERFULLCONTENT, PostMessageW, PostThreadMessageW,
+        SB_BOTTOM, SB_PAGEDOWN, SC_CLOSE, SM_CYVIRTUALSCREEN, SW_MINIMIZE, SW_RESTORE, SWP_NOMOVE,
+        SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindowAsync, WA_ACTIVE, WA_CLICKACTIVE,
+        WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_GETFONT, WM_KEYDOWN, WM_KEYUP,
+        WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_VSCROLL,
     };
 
     const WAIT: Duration = Duration::from_secs(10);
@@ -2059,7 +2060,17 @@ mod tests {
                 )
             };
             w.settle();
-            assert!(w.client().1 > 600, "the window did not grow");
+            let (screen, minimized) = unsafe {
+                (
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                    IsIconic(w.window) != 0,
+                )
+            };
+            assert!(
+                w.client().1 > 600,
+                "the window did not grow: {:?} on a screen {screen} high, minimized {minimized}",
+                w.client()
+            );
             assert_eq!(w.ask(EM_GETFIRSTVISIBLELINE), 0, "nothing was scrolled");
             assert!(w.enabled(), "the whole text is on screen now");
         });

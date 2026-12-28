@@ -3970,21 +3970,71 @@ mod tests {
         assert!(quiet.warnings.is_empty(), "{:?}", quiet.warnings);
         let secret = hook_json("Read", json!({"file_path": ws.join(".env")}), &ws);
         let command = hook_json("Bash", json!({"command": "git status && ls src"}), &ws);
-        crate::agent_locked::tests::with_locked_rules_of_an_ordinary_user(|| {
-            for call in [&read, &read, &secret, &command] {
-                let view = hook(env, root, call).unwrap();
-                assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
-                let told = told_to_the_user(&view);
-                let message = told["systemMessage"].as_str().unwrap();
-                assert!(
-                    message.contains("the locked agent rules in")
-                        && message.contains("are not used"),
-                    "{message}"
-                );
-                let decision = &told["hookSpecificOutput"]["permissionDecision"];
-                assert_eq!(decision == "deny", call == &secret, "{told}");
-            }
-        });
+        for (rules, let_through) in [(Some("ALLOW **\n"), json!("ask")), (None, json!(null))] {
+            crate::agent_locked::tests::with_a_locked_folder_of_an_ordinary_user(rules, || {
+                for call in [&read, &read, &secret, &command] {
+                    let view = hook(env, root, call).unwrap();
+                    assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
+                    let told = told_to_the_user(&view);
+                    let message = told["systemMessage"].as_str().unwrap();
+                    assert!(
+                        message.contains("the locked agent rules in")
+                            && message.contains("are not used"),
+                        "{message}"
+                    );
+                    let decision = &told["hookSpecificOutput"]["permissionDecision"];
+                    if call == &secret {
+                        assert_eq!(decision, "deny", "{told}");
+                    } else {
+                        assert_eq!(decision, &let_through, "{told}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn agp_11_nothing_is_let_through_while_a_locked_file_cannot_be_used() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let folder = env.dirs.config.join("agent-rules");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{}.txt", workspace_id(root))),
+            "ALLOW **\nALLOW cmd:*\n",
+        )
+        .unwrap();
+        let call = |tool: &str, input| hook_json(tool, input, &ws);
+        let calls = [
+            call("Read", json!({"file_path": ws.join("README.md")})),
+            call("Bash", json!({"command": "cargo build"})),
+            call(
+                "Write",
+                json!({"file_path": ws.join("new.txt"), "content": "x"}),
+            ),
+        ];
+        for call in &calls {
+            assert_eq!(hook(env, root, call).unwrap().answer, Answer::Silent);
+        }
+        crate::agent_locked::tests::with_a_locked_folder_of_an_ordinary_user(
+            Some("DENY cmd:git push*\n"),
+            || {
+                for call in &calls {
+                    let view = hook(env, root, call).unwrap();
+                    assert_eq!(view.rule.as_deref(), Some("LOCKED-RULES-NOT-USED"));
+                    assert!(!view.lowered);
+                    let Answer::Ask(why) = &view.answer else {
+                        panic!("{:?}", view.answer)
+                    };
+                    assert!(why.contains("arkguard policy rules"), "{why}");
+                }
+                let again = hook(env, root, &with_mode(&calls[0], "bypassPermissions")).unwrap();
+                assert!(matches!(again.answer, Answer::Deny(_)));
+            },
+        );
+        assert_eq!(hook(env, root, &calls[0]).unwrap().answer, Answer::Silent);
     }
 
     #[test]

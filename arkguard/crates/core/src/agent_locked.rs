@@ -1,4 +1,4 @@
-use crate::agent_policy::RuleSource;
+use crate::agent_policy::{AgentVerdict, Decision, RuleSource};
 use crate::agent_rules::{self, MAX_FILE_BYTES, UserRules};
 use crate::appdirs::display_path;
 use crate::paths::special_entry;
@@ -98,9 +98,11 @@ pub fn judge(sec: &FileSecurity, what: &str, change: u32) -> Result<(), String> 
 pub enum LockedState {
     Absent,
     Used { rules: usize },
-    NotUsed { why: String },
+    NotUsed { why: String, file_is_there: bool },
     Unsupported { why: String },
 }
+
+pub const NOT_USED_RULE: &str = "LOCKED-RULES-NOT-USED";
 
 pub struct LockedRules {
     pub file: String,
@@ -111,7 +113,7 @@ pub struct LockedRules {
 impl LockedRules {
     pub fn warning(&self) -> Option<String> {
         match &self.state {
-            LockedState::NotUsed { why } => Some(format!(
+            LockedState::NotUsed { why, .. } => Some(format!(
                 "the locked agent rules in {} are not used: {why}",
                 self.file
             )),
@@ -120,6 +122,30 @@ impl LockedRules {
             }
             LockedState::Absent | LockedState::Used { .. } => None,
         }
+    }
+
+    pub(crate) fn holds_back(&self) -> bool {
+        matches!(
+            self.state,
+            LockedState::NotUsed {
+                file_is_there: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn hold_back(&self, verdict: &mut AgentVerdict) {
+        if !self.holds_back() || verdict.decision >= Decision::RequireApproval {
+            return;
+        }
+        verdict.decision = Decision::RequireApproval;
+        NOT_USED_RULE.clone_into(&mut verdict.rule_id);
+        verdict.reason = format!(
+            "The file for rules that an administrator locks for this computer ({}) cannot be used, so what it forbids is not known. Until it can be, nothing that the rules check is let through without asking. `arkguard policy rules` says what is wrong.",
+            self.file
+        );
+        verdict.source = RuleSource::Locked;
+        verdict.lowered = false;
     }
 }
 
@@ -137,13 +163,14 @@ impl LockedRules {
     }
 
     fn not_used(path: &Path, mut why: String) -> Self {
-        if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
+        let file_is_there = !std::fs::symlink_metadata(path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !file_is_there {
             why.push_str(
                 " · there is no file with locked rules in it now: if none are meant to be there, the folder can be removed",
             );
         }
-        Self::without_rules(path, LockedState::NotUsed { why })
+        Self::without_rules(path, LockedState::NotUsed { why, file_is_there })
     }
 
     fn from_text(path: &Path, text: &str) -> Self {
@@ -205,6 +232,7 @@ fn load_in(program_data: Result<PathBuf, WinSecError>) -> LockedRules {
             file: format!("<ProgramData>\\{LOCKED_FOLDER}\\{LOCKED_FILE}"),
             state: LockedState::NotUsed {
                 why: format!("cannot find the ProgramData folder: {e}"),
+                file_is_there: true,
             },
             rules: None,
         },
@@ -290,14 +318,15 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn with_locked_rules_of_an_ordinary_user<T>(then: impl FnOnce() -> T) -> T {
+    pub(crate) fn with_a_locked_folder_of_an_ordinary_user<T>(
+        rules: Option<&str>,
+        then: impl FnOnce() -> T,
+    ) -> T {
         let base = tempfile::tempdir().unwrap();
         std::fs::create_dir(base.path().join(LOCKED_FOLDER)).unwrap();
-        std::fs::write(
-            base.path().join(LOCKED_FOLDER).join(LOCKED_FILE),
-            "ALLOW **\n",
-        )
-        .unwrap();
+        if let Some(rules) = rules {
+            std::fs::write(base.path().join(LOCKED_FOLDER).join(LOCKED_FILE), rules).unwrap();
+        }
         PRETEND.set(Some(base.path().to_owned()));
         let done = then();
         PRETEND.set(None);
@@ -417,7 +446,11 @@ pub(crate) mod tests {
         let absent = load_from(&base.join("nothing-here"));
         std::fs::remove_dir_all(&base).unwrap();
         assert!(locked.rules.is_none());
-        let LockedState::NotUsed { why } = &locked.state else {
+        let LockedState::NotUsed {
+            why,
+            file_is_there: true,
+        } = &locked.state
+        else {
             panic!("{:?}", locked.state)
         };
         assert!(why.contains("must be owned by Administrators"), "{why}");
@@ -432,7 +465,11 @@ pub(crate) mod tests {
         assert!(matches!(load_below(base.path()).state, LockedState::Absent));
         std::fs::create_dir(base.path().join(LOCKED_FOLDER)).unwrap();
         let gone = load_below(base.path());
-        let LockedState::NotUsed { why } = &gone.state else {
+        let LockedState::NotUsed {
+            why,
+            file_is_there: false,
+        } = &gone.state
+        else {
             panic!("{:?}", gone.state)
         };
         assert!(
@@ -526,7 +563,7 @@ pub(crate) mod tests {
             if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) != 0 {
                 let locked = load_file_of_root(&file);
                 assert!(locked.rules.is_none());
-                let LockedState::NotUsed { why } = &locked.state else {
+                let LockedState::NotUsed { why, .. } = &locked.state else {
                     panic!("{:?}", locked.state)
                 };
                 assert!(why.contains("root"), "{why}");
@@ -565,7 +602,7 @@ pub(crate) mod tests {
 
         fn why_not() -> String {
             match load().state {
-                LockedState::NotUsed { why } => why,
+                LockedState::NotUsed { why, .. } => why,
                 other => panic!("{other:?}"),
             }
         }

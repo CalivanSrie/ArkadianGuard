@@ -220,6 +220,7 @@ pub fn eval(
     let locked = agent_locked::load();
     let layers: Vec<&UserRules> = locked.rules.iter().chain(stored.rules.iter()).collect();
     let mut verdict = evaluate_on_disk(rules, &ws, &layers, action, target);
+    locked.hold_back(&mut verdict);
     verdict.canonical_path = shorten(&ws, &verdict.canonical_path);
     verdict.reason = shorten(&ws, &verdict.reason);
     Ok(EvalView {
@@ -286,7 +287,9 @@ pub(crate) fn eval_with_text(
         .map_err(|p| OpError::new(ErrorKind::Refused, problems_text(&p)))?;
     let locked = agent_locked::load();
     let layers: Vec<&UserRules> = locked.rules.iter().chain(std::iter::once(&user)).collect();
-    Ok(evaluate_on_disk(rules, &ws, &layers, action, target))
+    let mut verdict = evaluate_on_disk(rules, &ws, &layers, action, target);
+    locked.hold_back(&mut verdict);
+    Ok(verdict)
 }
 
 pub(crate) fn store_rules_text(
@@ -898,6 +901,9 @@ pub fn check_paths(
     let mut warnings: Vec<String> = locked
         .warning()
         .into_iter()
+        .chain(locked.holds_back().then(|| {
+            "until that is put right, the paths counted here as let through are asked about instead".to_owned()
+        }))
         .chain(stored_warning(&stored))
         .collect();
     if report.cut_short {
@@ -1177,5 +1183,26 @@ mod tests {
                 .any(|f| f.path == ".env" && f.decision == Decision::Deny),
             "{v:?}"
         );
+    }
+
+    #[test]
+    fn agp_11_check_paths_says_that_its_counts_do_not_hold_without_the_locked_rules() {
+        let s = setup();
+        let (env, root) = (&s.env, &s.root);
+        let said = |rules: Option<&str>| {
+            agent_locked::tests::with_a_locked_folder_of_an_ordinary_user(rules, || {
+                check_paths(env, root, None).unwrap().warnings.join("\n")
+            })
+        };
+        let with_a_file = said(Some("DENY cmd:git push*\n"));
+        assert!(with_a_file.contains("are not used"), "{with_a_file}");
+        assert!(
+            with_a_file.contains("counted here as let through are asked about instead"),
+            "{with_a_file}"
+        );
+        let folder_only = said(None);
+        assert!(folder_only.contains("are not used"), "{folder_only}");
+        assert!(!folder_only.contains("asked about"), "{folder_only}");
+        assert!(check_paths(env, root, None).unwrap().warnings.is_empty());
     }
 }
