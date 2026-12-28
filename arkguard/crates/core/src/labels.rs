@@ -666,9 +666,9 @@ pub(crate) fn end_of_quoted(text: &str, start: usize, end: usize, sure: bool) ->
     let Some(quote) = before.next().filter(|c| matches!(c, '"' | '\'')) else {
         return end;
     };
-    let line = &text[start..];
-    let line = line.split(['\n', '\r']).next().unwrap_or_default();
-    let line = &line[..line.floor_char_boundary(MAX_QUOTED_BYTES)];
+    let near = &text[start..];
+    let near = &near[..near.floor_char_boundary(MAX_QUOTED_BYTES)];
+    let line = near.split(['\n', '\r']).next().unwrap_or_default();
     let close = if before.next() == Some('\\') {
         closing_escaped_quote(line, quote)
     } else {
@@ -917,8 +917,9 @@ pub fn data_values(text: &str) -> Vec<Found> {
                     end,
                     rule: KEY_VALUE_RULE,
                 });
-                let words = value.contains(char::is_whitespace);
-                resume = if words { start } else { end };
+                let may_hold_a_name =
+                    value.contains(|c: char| c.is_whitespace() || matches!(c, '=' | ':'));
+                resume = if may_hold_a_name { start } else { end };
                 break;
             }
         }
@@ -1329,8 +1330,21 @@ pub fn labeled_lines(text: &str, claimed: &[(usize, usize)]) -> Vec<Found> {
                 if !word.chars().any(|c| c.is_ascii_digit()) && label_kind(word).is_some() {
                     continue;
                 }
-                let masked =
-                    has_tag(word) || claimed.iter().any(|&(s, e)| s < at + word.len() && at < e);
+                let word_end = at + word.len();
+                let masked = has_tag(word) || claimed.iter().any(|&(s, e)| s < word_end && at < e);
+                let crossed = claimed
+                    .iter()
+                    .filter(|&&(s, e)| s < at && at < e && e < word_end)
+                    .map(|&(_, e)| e)
+                    .max()
+                    .filter(|&e| text[e..word_end].contains(char::is_alphanumeric));
+                if let Some(start) = crossed {
+                    found.push(Found {
+                        start,
+                        end: word_end,
+                        rule: LABEL_RULE,
+                    });
+                }
                 let value = value_in(word, st.kind, st.explicit, st.thai);
                 let ends_in_thai_words = !masked && value.is_some_and(|v| v.len() < word.len());
                 if masked || value.is_some() {

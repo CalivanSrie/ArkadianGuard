@@ -13,6 +13,7 @@ const MAX_ROUNDS: usize = 16;
 const MIN_ROUNDS: usize = 3;
 const MAX_REPEATED_BYTES: usize = 12 * 1024 * 1024;
 const EMAIL_RULE: &str = "email-address";
+const LONGEST_PLAIN_WORD: usize = 12;
 const ASSIGNED_RULE: &str = "assigned-secret";
 const NAMED_VALUES: [&str; 3] = [
     ASSIGNED_RULE,
@@ -433,7 +434,9 @@ impl SecretRules {
         };
         for rule in self.secret_rules(level) {
             for (s, e) in rule.valid_places(there) {
-                let a_word = there[s..e].chars().all(char::is_alphabetic);
+                let value = &there[s..e];
+                let a_word = value.chars().all(char::is_alphabetic)
+                    && value.chars().count() < LONGEST_PLAIN_WORD;
                 if !(a_word && rule.id == ASSIGNED_RULE) {
                     add(&rule.id, rule.severity, rule.keep_prefix, s, e)?;
                 }
@@ -1950,6 +1953,65 @@ mod tests {
                 assert_eq!(left_of(text, level), text);
             }
         }
+    }
+
+    #[test]
+    fn red_2_what_follows_a_written_quote_or_a_crossing_value_is_hidden_too() {
+        let token = format!(
+            "ghp_{}",
+            &"ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..36]
+        );
+        for text in [
+            format!("{token}%22Zq9Vb4Kw"),
+            "Bearer ARKGUARDFAKE0123456789ab\\u0027Zq9Vb4Kw".to_owned(),
+        ] {
+            for level in LEVELS {
+                let left = left_of(&text, level);
+                assert!(!left.contains("Zq9Vb4Kw"), "{level:?} {text} {left}");
+            }
+        }
+        for (text, level, part) in [
+            (
+                r#"{"log":"api_key=Hunter2x\u0022Zq9(Vb4Kw"}"#,
+                Tier::Data,
+                "Vb4Kw",
+            ),
+            (
+                r#"API_TOKEN: 'Hunter2x\', "token" : Zq9V'b4Kw1x"#,
+                Tier::Loose,
+                "b4Kw1x",
+            ),
+            (
+                ", \u{e23}\u{e2b}\u{e31}\u{e2a}\u{e1c}\u{e48}\u{e32}\u{e19}=\"Qa1Z<xcvb,/'password'=\"Wb2Y'plok\\\\a\"password\"=\"Ec3H-nmju</a>",
+                Tier::Data,
+                "plok",
+            ),
+            (
+                r#"{"log":"{\"password\":\"correcthorsebattery\"}"}"#,
+                Tier::Strict,
+                "horse",
+            ),
+            (
+                r#"{"log":"{\"client_secret\":\"AbCdEfGhIjKlMnOpQrStUvWx\"}"}"#,
+                Tier::Data,
+                "KlMnOp",
+            ),
+        ] {
+            let left = left_of(text, level);
+            assert!(!left.contains(part), "{level:?} {text} {left}");
+        }
+        let nested = r#"{"m":"{\"password\":\"required\"}"}"#;
+        assert_eq!(left_of(nested, Tier::Data), nested);
+    }
+
+    #[test]
+    fn tst_2_quoted_values_on_one_long_line_are_closed_in_linear_time() {
+        let piece = "\\\"password\\\":\\\"[[ARKGUARD:github-token:1]]\\\",";
+        let text = piece.repeat(150_000 / piece.len());
+        let started = std::time::Instant::now();
+        let scan = rules().scan_level(&text, Tier::Data, &HashSet::new());
+        assert!(!scan.truncated);
+        assert!(started.elapsed().as_secs() < 15, "{:?}", started.elapsed());
     }
 
     #[test]

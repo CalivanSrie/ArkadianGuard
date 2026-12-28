@@ -129,7 +129,7 @@ pub(crate) fn after_colours(run: &str) -> &str {
         r"^(?:(?:\x1b|\\(?:e|033|x1[bB]|u001[bB]))\[[0-9;]{0,20}[mK])+".to_owned()
     });
     let breaks = pattern(&BREAKS, || {
-        r"^(?:(?:\\[nrt])+$|(?i:\\u002[27]|\\x2[27]|%2[27]))".to_owned()
+        r"^(?:(?:\\[nrt])+$|(?i:\\u002[27]|\\x2[27]|%2[27])(?:$|[,}\]:)\\%&]))".to_owned()
     });
     let end = colours.and_then(|c| c.find(run)).map_or(0, |m| m.end());
     let rest = &run[end..];
