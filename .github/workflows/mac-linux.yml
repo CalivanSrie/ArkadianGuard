@@ -56,6 +56,31 @@ jobs:
           npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.302
           node .github/mac-linux/plugin-trial.mjs
 
+  agent:
+    name: Agent trial on ${{ matrix.system }}
+    if: contains(github.event.head_commit.message, 'agent trial')
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the program with the gate open in this copy
+        working-directory: arkguard
+        run: |
+          node "$GITHUB_WORKSPACE/.github/mac-linux/open-gate.mjs" crates/cli/src/main.rs
+          cargo build --locked -p arkguard-cli
+      - name: Claude Code with the plugin and a scripted model on this machine
+        run: |
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.302
+          node .github/mac-linux/agent-trial.mjs arkguard/plugin/claude-code arkguard/target/debug/arkguard
+
   static:
     name: Static program on ubuntu-latest
     if: contains(github.event.head_commit.message, 'plugin trial')
@@ -86,7 +111,7 @@ jobs:
 
   program:
     name: Program on ${{ matrix.system }}
-    if: ${{ !contains(github.event.head_commit.message, 'plugin trial') }}
+    if: ${{ !contains(github.event.head_commit.message, 'plugin trial') && !contains(github.event.head_commit.message, 'agent trial') }}
     strategy:
       fail-fast: false
       matrix:
