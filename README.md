@@ -4,101 +4,109 @@
 
 **Local-first safety filters for AI agents and AI chats, built as extensions for Claude Code, VS Code, Antigravity IDE and the web browser.**
 
-[![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#-status)
+[![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#-status-and-roadmap)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-status)
-[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-status)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-source)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-help-wanted)
 [![Release: 0.9.0-alpha.1](https://img.shields.io/badge/release-0.9.0--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1)
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
-**[🧭 See where ArkadianGuard is going](#-direction-from-desktop-program-to-extensions)**
-
-[Install](#-install) · [Features](#-features) · [Direction](#-direction-from-desktop-program-to-extensions) · [Source](#-source) · [Roadmap](#-roadmap) · [Principles](#-principles) · [Status](#-status) · [Credits](#-credits) · [License](#-license)
+[Install](#-install) · [What it does](#-what-it-does) · [Where it works](#-where-it-works) · [Help wanted](#-help-wanted) · [Principles](#%EF%B8%8F-principles) · [Roadmap](#-status-and-roadmap) · [Source](#-source) · [Credits](#-credits) · [License](#-license)
 
 </div>
 
-ArkadianGuard checks what an AI wants to do before it touches real work: the commands and file edits an AI agent asks for, the code it writes, and the text you are about to send to an AI chat. Every decision comes from rules you can read and tests that run, not from another AI.
+ArkadianGuard checks what an AI wants to do **before** it touches real work, and hides the passwords and keys it recognises before the AI sees them. Every decision comes from rules you can read, not from another AI, and ArkadianGuard runs entirely on your own computer.
 
-> [!IMPORTANT]
-> ArkadianGuard is a **pre-release** project. The first version, `0.9.0-alpha.1`, is out on Windows for **Claude Code** and **VS Code**: see [Install](#-install). The source code of the engine and all three extensions is in [`arkguard/`](arkguard).
+<div align="center">
+
+![Claude Code reads a settings file and gets a placeholder in place of the password. Then it wants to run git push --force, and ArkadianGuard stops it and asks for confirmation.](docs/media/claude-code.gif)
+
+<sub>The published plugin in a real Claude Code session. The password is made up and the waiting time is shortened.</sub>
+
+</div>
 
 ## 🚀 Install
 
-**Claude Code plugin** (Windows x64). In Claude Code:
+> [!IMPORTANT]
+> This is a **pre-release** for Windows x64. There is no official release yet.
+
+**Claude Code plugin.** In Claude Code:
 
 ```text
 /plugin marketplace add CalivanSrie/ArkadianGuard
 /plugin install arkguard@arkadianguard
 ```
 
-Then accept the terms and set up your project: the first message from ArkadianGuard shows the full command to copy. Until the terms are accepted, every tool call is blocked. The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) has the files, their SHA-256 and how to check the signature.
+Then accept the terms once and set up your project. The first message from ArkadianGuard shows the full command to copy.
 
-**VS Code extension** (Windows x64). Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard), where it shows as a pre-release `0.9.0`. The editor scan works at once; the commands to check, take a snapshot and roll back ask you to accept the terms first.
+> [!NOTE]
+> **Why is every tool call blocked at first?** On purpose. ArkadianGuard starts checking only after you agree to its terms, and until then it lets nothing through unchecked.
+
+**VS Code extension.** Get it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard), where it shows as a pre-release `0.9.0`. The scan of open files works at once.
 
 **Antigravity IDE** gets the same extension from Open VSX. It is waiting there for approval of the publisher name and cannot be installed from it yet.
 
-## ✨ Features
+The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) has the files, their SHA-256 and how to check the signature.
 
-These parts already work in the current Windows engine. Each extension takes the parts its host tool can use; the [direction](#-direction-from-desktop-program-to-extensions) section shows which.
+## ✨ What it does
 
-### 🚦 Arkadian Policy Engine for agent actions
+- 🚦 **Stops risky actions.** Destructive, network, hidden or unknown commands ask you first. The agent's file tools are denied secret files such as `.env` and everything outside your project
+- 🔑 **Hides secrets.** Passwords, keys and tokens become a placeholder such as `[[ARKGUARD:<kind>:1]]` in what the AI reads
+- 🔍 **Checks what the AI changed.** 11 checks give a 🟢 green, 🟡 yellow or 🔴 red verdict with the reason for each finding
+- 🗄️ **Lets you undo.** ArkadianVault keeps an encrypted copy of a file before an AI agent's write tool changes it, and snapshots roll a whole folder back
+- 📜 **Shows its work.** Logs with a hash chain, and reports that say what was checked and what was not
 
-- Every action an AI agent asks for, such as reading a file, writing a file or running a command, gets one of **ALLOW**, **ALLOW_WITH_AUDIT**, **REQUIRE_APPROVAL** or **DENY**, with the rule that decided it and the reason
-- Commands pass only through an **allowlist**; wrapped, encoded or unusual command lines ask first instead of slipping through
-- Paths are judged by where they **really lead** on disk: junctions, symbolic links and short 8.3 names are resolved before a rule applies, and a file with more than one hard link needs approval
-- Rule layers: rules an administrator locked for the machine, then your rules for the workspace, then the built-in rules. Secret files and ambiguous paths never go below REQUIRE_APPROVAL
-- A remembered approval covers **one exact action**, is logged every time it is used, and never widens anything else
-- Works on Windows with **[Claude Code hooks](https://code.claude.com/docs/en/hooks)**, through the plugin or in a stricter mode through `arkguard run claude`: it can ask or deny before a tool call runs, never allows one on your behalf, and redacts the secrets it recognises in the results of successful tool calls. When a check itself fails, the call is blocked or its result is withheld. Claude Code does not let a hook rewrite the error text of a failed tool call, so commands that could expose a secret that way ask before they run
+<div align="center">
 
-### 🔑 Secret and personal data redaction
+![VS Code with a notes file open. ArkadianGuard underlines a password and an API key and lists both in the Problems panel.](docs/media/vscode-scan.png)
 
-- 25 secret patterns, 5 personal-data patterns and 7 patterns for machine and network identifiers (IP addresses, computer and host names, user names, home folders), plus 14 rules for sensitive file names such as `.env` files, private keys and cloud credentials
-- Finds secrets by **label and key name** as well, including loosely typed labels, look-alike spellings and Thai labels
-- Replaces each secret with a numbered placeholder such as `[[ARKGUARD:<kind>:<n>]]`; within one text, the same value gets the same number
-- Finds passwords **without quotes** in text and settings files too, such as `password=hunter2` in a `.txt`, `.md`, `.yaml` or `.json` file. In source code, where that is usually a variable, it looks for quoted values
-- Never writes detected secret values into logs, reports or ArkadianVault; where a file with a secret has to be recognised later, only a keyed fingerprint of it is kept
+<sub>The VS Code extension marks secrets while you write. Both values are made up.</sub>
 
-### 🔍 Checks on AI-written changes
+</div>
 
-- 11 checks on every change set: integrity, scope, completeness, commands, network, prompt injection, hidden Unicode ([Trojan Source](https://trojansource.codes/) characters, and Greek or Cyrillic letters mixed into Latin names), secrets, blast radius, dependencies and syntax (JSON and TOML today; other languages are reported as not checked yet)
-- A verdict of 🟢 green, 🟡 yellow or 🔴 red, with every reason pointing to the check and the finding behind it, including the rule and the line where there is one, plus a machine-readable `decision` for other tools
-- **Fail closed**: a required check that fails, is skipped or does not run turns the verdict red
-- **Says what it left out**: when a check could look at only part of the changes, the verdict says how many checks that was, and the report lists what was not checked this time apart from what is never checked
-- **You say where the AI was meant to work**: anywhere in the folder, or only in the files and folders you name. A change anywhere else counts against the result
-- Important files, such as AI instruction files, CI pipelines, build scripts and package lists, stay red until you have read the change yourself and confirmed the file
+All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEATURES.md)**
 
-### 🗄️ ArkadianVault
+## 🧩 Where it works
 
-- Keeps a copy of a file **before an AI agent's write tool changes it**, encrypted for your Windows account, so the edit can be undone. Files that hold a detected secret are not copied, and the write asks first instead; files changed by shell commands or scripts the agent runs are not covered
-- Whole-workspace snapshots with preview, apply and rollback; every state change shows a preview and takes a snapshot first
-- Restores keep the current file first and check every hash
+| Extension | Windows | macOS and Linux |
+|---|---|---|
+| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) | Not yet: needs the `arkguard` program |
+| 🧩 **VS Code and Antigravity IDE** | ✅ [Pre-release out for VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) · Open VSX waiting for approval | The scan of open files is built to work there. No package yet |
+| 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | 🔄 Built and tried on the 8 sites in Chrome · store release later | Needs no program. Not tried there yet |
 
-### 📜 Evidence and reports
+## 🤝 Help wanted
 
-- Audit and security logs with a **hash chain**; anchors of the chain are kept on the same machine outside the log files (in the Windows event log), and an exported copy of a log can be checked from its folder alone
-- Reports in Markdown, JSON and HTML that state exactly what was checked and what was not
+- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions are written for Windows and have to be just as strict elsewhere before they can be trusted. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
+- **A secret or a command it misses.** [Suggest a rule](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose) with a made-up example. This is the most useful thing you can send, and it needs no code
+- **Bugs and ideas** are welcome as issues too. Pull requests from outside are not accepted for now; [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
 
-## 🧭 Direction: from desktop program to extensions
+## ⚖️ Principles
 
-ArkadianGuard started as a desktop program with its own screen. It is now a set of **filtering extensions** that run inside the tools people already use with AI, because the checks matter most at the moment the AI acts.
-
-| Phase | Extension | What it filters | Status |
-|---|---|---|---|
-| A | 🤖 **Claude Code plugin** | Tool calls of the agent before they run, results of successful tool calls before the model sees them, copies of files before the agent's write tools change them | ✅ Built and tried in Claude Code · [pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1) |
-| B | 🧩 **Editor extension** for VS Code and Antigravity IDE | Changes the AI made in the workspace, secrets and hidden characters in the editor, snapshots with rollback | ✅ Built and tried in VS Code 1.151 and Antigravity IDE 2.10 · [pre-release out for VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) · Open VSX waiting for approval |
-| C | 🌐 **Browser extension** (Chrome and Edge first) | Text, pastes and plain-text files before they leave the page of an AI chat site: ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | ✅ Built and tried on the 8 sites in Chrome · store release later |
-
-> [!NOTE]
-> The extensions share one engine written in Rust. The browser extension and the editor scan run its text part, secret and personal data detection, redaction and the text checks, compiled to WebAssembly on your own computer, with no network requests of their own.
-
-What will stay the same in every extension:
-
+- **No AI inside**: every decision is a deterministic rule, so it can be explained and tested
+- **Your data stays on your machine**: no telemetry, no analytics, no account, and no traffic through a server of ours
+- **You decide**: it warns, asks, redacts or stops; it never approves on your behalf
+- **No silent gaps**: anything that could not be checked is reported as not checked
 - **No paid tiers**: no safety feature is held back behind an edition
-- **Your data stays on your machine**: no telemetry, no analytics, no account
-- **You decide**: the extensions warn, ask, redact or stop; they never approve on your behalf
+- **Honest limits**: ArkadianGuard helps you assess risk. It is not a guarantee of security and cannot catch every problem, so a person should still review AI output before using it
 
-The earlier desktop screen and its installer are paused while the work focuses on the extensions.
+> [!WARNING]
+> ArkadianGuard is not meant to help hide AI use from teachers, employers or work-checking systems.
+
+## 📌 Status and roadmap
+
+Version `0.9.0-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
+
+1. 🔄 Open VSX, so that Antigravity IDE can install the extension
+2. Accepting the terms with a click, in place of commands
+3. Browser extension in the Chrome and Edge stores
+4. The scan of open files in VS Code on macOS and Linux
+5. `/arkguard` commands for the Claude Code plugin
+6. The full program on macOS and Linux, step by step
+
+The order may change as each part is checked. Watch this repository with **Watch → Custom → Releases** to hear about new versions.
+
+Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.com](https://arkadianguard.com)
 
 ## 🧱 Source
 
@@ -110,46 +118,9 @@ cd ArkadianGuard\arkguard
 cargo build --locked -p arkguard-cli --release
 ```
 
-[arkguard/README.md](arkguard/README.md) explains the folders, how to build each part and how to run every test. [CHANGELOG.md](CHANGELOG.md) lists what changed, [CONTRIBUTING.md](CONTRIBUTING.md) says how to report a bug and [SECURITY.md](SECURITY.md) how to report a vulnerability.
+[arkguard/README.md](arkguard/README.md) explains the folders, how to build each part and how to run every test. [CHANGELOG.md](CHANGELOG.md) lists what changed and [SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
 ArkadianGuard is developed and tested in a private repository and published here one version at a time, so the history here shows releases, not every step.
-
-## 🗺️ Roadmap
-
-1. ✅ Split the engine into a pure part (text, rules, redaction) and a disk part, with every existing test still passing
-2. ✅ **Phase A**: Claude Code plugin with hooks
-3. ✅ WebAssembly build of the pure part, tested with the matching test cases
-4. ✅ **Phase B**: one editor extension for VS Code and Antigravity IDE that calls the same engine and shows the same answers as the command line
-5. ✅ **Phase C**: browser extension for 8 AI chat sites, each site read live before it was listed
-6. ✅ Trial of each extension in the real tools on Windows
-7. 🔄 First pre-release, `0.9.0-alpha.1`: the Claude Code plugin from this repository (out), the editor extension from the Visual Studio Marketplace (out) and Open VSX (waiting for approval)
-8. Browser extension in the Chrome and Edge stores
-9. `/arkguard` commands for the Claude Code plugin
-10. macOS and Linux builds of the command line, when a phase needs them
-
-The order of the open steps may change as each phase is checked.
-
-> [!TIP]
-> Want to follow along? Watch this repository with **Watch → Custom → Releases** to hear about new releases.
-
-## ⚖️ Principles
-
-- **No AI inside**: every decision is a deterministic rule, so it can be explained and tested
-- **Not a network proxy**: it works inside or beside your AI tools and never routes your traffic through a server of its own
-- **No silent gaps**: anything that could not be checked is reported as not checked
-- **No guessing**: pattern rules are versioned data separate from the code, and every rule in the rule files has test cases it must catch and cases it must not
-- **Honest limits**: ArkadianGuard helps you assess risk. It is not a guarantee of security and cannot catch every problem, so a person should still review AI output before using it
-
-> [!WARNING]
-> ArkadianGuard is not meant to help hide AI use from teachers, employers or work-checking systems.
-
-## 📌 Status
-
-- Version `0.9.0-alpha.1`, **pre-release** (there is no official release yet)
-- The engine is written in Rust 1.99 and runs on Windows; the browser extension and the editor scan use its WebAssembly build
-- The three extensions are built, pass their tests and have been tried in the real tools: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome
-- Download: the Claude Code plugin from [Releases](https://github.com/CalivanSrie/ArkadianGuard/releases), and the VS Code extension from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard). The browser extension is not in the stores yet
-- Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.com](https://arkadianguard.com)
 
 ## 🙏 Credits
 
@@ -189,7 +160,7 @@ The names ArkadianGuard, ArkadianVault, Arkadian Policy Engine and ArkadianHaus 
 The software is provided "as is", without warranty of any kind, and the authors are not liable for any damage arising from its use, as far as the law allows. ArkadianGuard is an aid and does not catch everything: check your text and files yourself. What you send, run or allow is your decision and your responsibility.
 
 > [!NOTE]
-> ArkadianGuard is an independent project and is not affiliated with Anthropic, Microsoft or Google. External pull requests are not accepted yet. To report a security issue, follow [SECURITY.md](SECURITY.md).
+> ArkadianGuard is an independent project and is not affiliated with Anthropic, Microsoft or Google.
 
 ---
 

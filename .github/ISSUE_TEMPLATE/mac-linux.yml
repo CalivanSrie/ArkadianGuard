@@ -1,0 +1,33 @@
+name: Help with macOS or Linux
+description: Try early builds on macOS or Linux and say what happens.
+title: "[macOS/Linux] "
+labels: ["help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The `arkguard` program runs on Windows only for now. When there is a build to try on your system, it will be announced in this issue. You can stop at any time.
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      description: For example macOS 27 on Apple silicon, or Ubuntu 26.04 on x64.
+    validations:
+      required: true
+  - type: dropdown
+    id: tools
+    attributes:
+      label: What would you use it with?
+      multiple: true
+      options:
+        - Claude Code
+        - VS Code
+        - Antigravity IDE
+        - Chrome or Edge
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: For example a file system with links or permissions that are out of the ordinary.

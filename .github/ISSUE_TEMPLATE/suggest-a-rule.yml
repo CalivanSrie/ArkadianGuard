@@ -1,0 +1,56 @@
+name: Suggest a rule
+description: A secret format, a command or a file that ArkadianGuard should recognise and does not, or one it flags by mistake.
+title: "[Rule] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. No code is needed: an example is enough, and it can become a test case of the rule.
+
+        **Never paste a real secret**, even an old one. Make up a value of the same shape.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options:
+        - A secret or key format it misses
+        - Personal data it misses
+        - A command that should ask or be denied
+        - A file name that should be protected
+        - Something it flags by mistake
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Made-up example
+      description: The text, command or file name, with every secret replaced by a made-up value of the same length and shape.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should happen, and why?
+      description: For example "hide the value after `token:`" or "ask before this runs, because it deletes files".
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Public description of the format
+      description: A link to the service's own documentation, if there is one.
+  - type: textarea
+    id: near
+    attributes:
+      label: Something similar that should not match
+      description: This keeps the rule from flagging harmless text.
+      render: text
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you send
+      options:
+        - label: Every secret and name in this issue is made up.
+          required: true

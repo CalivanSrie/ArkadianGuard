@@ -1,0 +1,57 @@
+name: Report a bug
+description: Something does not work the way the documentation says.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a real secret.** Replace it with a made-up value, and look through logs and screenshots for names, paths and keys first.
+
+        If something gets past a check that should stop it, please report it privately as described in the [security policy](https://github.com/CalivanSrie/ArkadianGuard/security/policy).
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - Claude Code plugin
+        - VS Code extension
+        - Antigravity IDE extension
+        - Browser extension
+        - Command line program
+        - Installation or accepting the terms
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, what happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ArkadianGuard version
+      description: For example `0.9.0-alpha.1`. The command `arkguard --version` shows it.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and host tool
+      description: For example Windows 11 and Claude Code 2.1.302.
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: Message or rule name, if there was one
+      render: text
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you send
+      options:
+        - label: There is no real secret, name or private path in this issue.
+          required: true
