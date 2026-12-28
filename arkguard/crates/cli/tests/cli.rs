@@ -1139,7 +1139,7 @@ fn vlt_4_the_vault_commands_list_search_and_restore() {
         "cwd": ws,
         "tool_name": "Write",
         "tool_use_id": "w1",
-        "tool_input": {"file_path": format!("{ws}\\notes.txt"), "content": "x"},
+        "tool_input": {"file_path": ctx.ws.path().join("notes.txt"), "content": "x"},
     })
     .to_string();
     let r = run(
@@ -1247,6 +1247,51 @@ fn apr_5_init_preset_and_rules_check() {
         "{}",
         r.out
     );
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "PLAT-1: the program refuses to run off Windows"
+)]
+fn pol_3_the_hook_tells_the_user_that_a_broken_rules_file_is_not_used() {
+    let ctx = setup();
+    let ws = ctx.ws.path().to_string_lossy().into_owned();
+    let made = run(
+        &ctx,
+        &["init", "--agent", "claude-code", "--preset", "rust"],
+        None,
+    );
+    assert_eq!(made.code, 0, "{}", made.err);
+    let call = serde_json::json!({
+        "session_id": "t",
+        "hook_event_name": "PreToolUse",
+        "cwd": ws,
+        "tool_name": "Read",
+        "tool_input": {"file_path": ctx.ws.path().join("README.md")},
+    })
+    .to_string();
+    let hook = ["hook", "claude-code", "--workspace", ws.as_str()];
+    let quiet = run(&ctx, &hook, Some(call.as_bytes()));
+    assert_eq!((quiet.code, quiet.out.trim()), (0, ""), "{}", quiet.err);
+    let folder = AppDirs::under(ctx.home.path()).config.join("agent-rules");
+    let file = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .unwrap();
+    std::fs::write(&file, "DENY **\nMAYBE x\n").unwrap();
+    for _ in 0..2 {
+        let told = run(&ctx, &hook, Some(call.as_bytes()));
+        assert_eq!(told.code, 0, "{}", told.err);
+        let reply = told.json();
+        let message = reply["systemMessage"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("your agent rules in") && message.contains("are not used"),
+            "{reply}"
+        );
+        assert!(reply.get("hookSpecificOutput").is_none(), "{reply}");
+    }
 }
 
 #[test]

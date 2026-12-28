@@ -529,7 +529,14 @@ pub fn snapshot_plan(o: &SnapshotPlanView) -> Human {
             plan.keep.len() - MAX_KEEP_LINES
         ));
     }
-    h.line("note: secrets are checked only for known patterns — not 100% · stored files are encrypted with this Windows account");
+    let sealed = if cfg!(windows) {
+        "with this Windows account"
+    } else {
+        "with a key file in the vault folder that only your user may open"
+    };
+    h.line(format!(
+        "note: secrets are checked only for known patterns — not 100% · stored files are encrypted {sealed}"
+    ));
     h.line(format!(
         "→ to really create it: run the same command (same label) with --confirm {}",
         plan.id
@@ -1699,7 +1706,10 @@ pub fn agent_rules(o: &RulesView) -> Human {
         o.workspace_id
     ));
     match &o.locked {
-        LockedState::Absent => {}
+        LockedState::Absent => h.line(format!(
+            "no rules locked by an administrator (looked for in {})",
+            o.locked_file
+        )),
         LockedState::Used { rules } => {
             h.line(format!(
                 "locked rules from your administrator ({}) — {rules}, checked before yours:",
@@ -1709,9 +1719,14 @@ pub fn agent_rules(o: &RulesView) -> Human {
                 h.line(rule_line(r));
             }
         }
-        LockedState::NotUsed { why } => h.err.push(format!(
-            "⚠ the locked agent rules in {} are not used: {why}",
-            o.locked_file
+        LockedState::NotUsed { why, file_is_there } => h.err.push(format!(
+            "⚠ the locked agent rules in {} are not used: {why}{}",
+            o.locked_file,
+            if *file_is_there {
+                " · until this is put right, nothing an AI agent does that the rules check is let through without asking"
+            } else {
+                ""
+            }
         )),
         LockedState::Unsupported { why } => h.err.push(format!(
             "⚠ the locked agent rules are not looked for: {why}"

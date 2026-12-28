@@ -8,7 +8,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-source)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-help-wanted)
-[![Release: 0.9.1-alpha.1](https://img.shields.io/badge/release-0.9.1--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1)
+[![Release: 0.9.2-alpha.1](https://img.shields.io/badge/release-0.9.2--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1)
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
@@ -47,9 +47,9 @@ Then ask Claude for something in your project. A window with the terms opens: re
 
 **Antigravity IDE** gets the same extension from Open VSX. It is waiting there for approval of the publisher name and cannot be installed from it yet.
 
-The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1) has the files, their SHA-256 and how to check the signature. [CHANGELOG.md](CHANGELOG.md) says what is new.
+The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) has the files, their SHA-256 and how to check the signature. [CHANGELOG.md](CHANGELOG.md) says what is new.
 
-**Already on `0.9.0-alpha.1`?** Please update, because `0.9.1-alpha.1` hides secrets that the first version let through. VS Code updates the extension by itself unless you turned that off. For the Claude Code plugin, run these in a terminal and start Claude Code again:
+**Already on an earlier version?** Please update. `0.9.0-alpha.1` lets through secrets that later versions hide, and up to `0.9.1-alpha.1` the chat did not say when your own rules, or rules an administrator locked, were not used. VS Code updates the extension by itself unless you turned that off. For the Claude Code plugin, run these in a terminal and start Claude Code again:
 
 ```text
 claude plugin marketplace update arkadianguard
@@ -78,13 +78,13 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 | Extension | Windows | macOS and Linux |
 |---|---|---|
-| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1) | Not yet: needs the `arkguard` program |
+| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) | Not yet: needs the `arkguard` program |
 | 🧩 **VS Code and Antigravity IDE** | ✅ [Pre-release out for VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) · Open VSX waiting for approval | The scan of open files is built to work there. No package yet |
 | 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | 🔄 Built and tried on the 8 sites in Chrome · waiting for review in the Chrome and Edge stores | Needs no program. Not tried there yet |
 
 ## 🤝 Help wanted
 
-- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles on both and most of its tests pass there; the encrypted vault is the largest part that still needs Windows. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
+- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles on both and most of its tests pass there, now with the encrypted vault too. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
 - **A secret or a command it misses.** [Suggest a rule](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose) with a made-up example. This is the most useful thing you can send, and it needs no code
 - **Bugs and ideas** are welcome as issues too. Pull requests from outside are not accepted for now; [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
 
@@ -102,7 +102,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 ## 📌 Status and roadmap
 
-Version `0.9.1-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
+Version `0.9.2-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
 1. 🔄 Open VSX, so that Antigravity IDE can install the extension
 2. 🔄 Browser extension in the Chrome and Edge stores
@@ -116,7 +116,7 @@ Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.c
 
 ## 🧱 Source
 
-[`arkguard/`](arkguard) holds the source of version `0.9.1-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
+[`arkguard/`](arkguard) holds the source of version `0.9.2-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
 
 ```powershell
 git clone https://github.com/CalivanSrie/ArkadianGuard
@@ -141,6 +141,8 @@ The extensions are built with these open source projects. Every package carries 
 - [sha2](https://github.com/RustCrypto/hashes) and [hmac](https://github.com/RustCrypto/MACs) (MIT OR Apache-2.0): file hashes, the log chain and keyed fingerprints
 - [ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek) (BSD-3-Clause) and [base64](https://github.com/marshallpierce/rust-base64) (MIT OR Apache-2.0): check the signature of a release
 - [getrandom](https://github.com/rust-random/getrandom) (MIT OR Apache-2.0): makes the random key of ArkadianVault
+- [zeroize](https://github.com/RustCrypto/utils) (Apache-2.0 OR MIT): clears keys from memory after use
+- [chacha20poly1305](https://github.com/RustCrypto/AEADs) (Apache-2.0 OR MIT): encrypts ArkadianVault on macOS and Linux. In this source only, not in a package yet
 - [windows-sys](https://github.com/microsoft/windows-rs) (MIT OR Apache-2.0): Windows functions, such as encryption for your account and the window with the terms
 - [libc](https://github.com/rust-lang/libc) (MIT OR Apache-2.0) and [rustix](https://github.com/bytecodealliance/rustix) (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT): files and folders on macOS and Linux. In this source only, not in a package yet
 - [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) ((MIT OR Apache-2.0) AND Unicode-3.0): file names that macOS treats as the same. In this source only, not in a package yet

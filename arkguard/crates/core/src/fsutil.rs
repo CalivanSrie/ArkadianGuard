@@ -111,8 +111,10 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+pub(crate) const HALF_MADE_NAME: &str = ".arkguard-tmp-";
+
 fn temporary_name() -> String {
-    format!(".arkguard-tmp-{}", unique_suffix())
+    format!("{HALF_MADE_NAME}{}", unique_suffix())
 }
 
 pub(crate) fn write_atomic_in(

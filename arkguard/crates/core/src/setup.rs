@@ -1387,18 +1387,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
-    fn junction(link: &Path, target: &Path) {
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "mklink /J failed");
-    }
-
-    #[cfg(windows)]
     #[test]
     fn cc_10_session_notes_are_never_read_or_cleared_through_a_link() {
         let h = home();
@@ -1415,7 +1403,7 @@ mod tests {
             );
         }
         std::fs::create_dir_all(&h.env.dirs.state).unwrap();
-        junction(&sessions_dir(&h.env), elsewhere.path());
+        crate::agent_fs::tests::junction(&sessions_dir(&h.env), elsewhere.path());
         let mut starter = FakeStarter::default();
         let text = ask_hook(&h, "PreToolUse", "one", &mut starter);
         assert!(text.contains("is a link"), "{text}");

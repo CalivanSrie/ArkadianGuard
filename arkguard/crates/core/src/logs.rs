@@ -223,8 +223,14 @@ pub fn day_key(time_ms: u64) -> String {
 }
 
 pub fn current_user() -> String {
-    std::env::var("USERNAME")
-        .ok()
+    let named = if cfg!(unix) {
+        arkguard_winsec::account_name()
+            .or_else(|_| arkguard_winsec::user_sid())
+            .ok()
+    } else {
+        std::env::var("USERNAME").ok()
+    };
+    named
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| "(unknown)".to_owned())
 }
@@ -1773,6 +1779,19 @@ mod tests {
 
     fn files(dirs: &AppDirs, kind: ChainKind) -> Vec<PathBuf> {
         chain_files(&dirs.logs, kind).unwrap()
+    }
+
+    #[test]
+    fn log_2_the_audit_log_names_who_did_it_on_every_system() {
+        let (_t, dirs) = dirs();
+        audit(&dirs, Channel::Cli, &record(1)).unwrap();
+        let file = files(&dirs, ChainKind::Audit).remove(0);
+        let line: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let user = line["user"].as_str().unwrap();
+        assert!(!user.is_empty() && user != "(unknown)", "{user}");
+        if cfg!(unix) {
+            assert_eq!(user, arkguard_winsec::account_name().unwrap());
+        }
     }
 
     #[test]

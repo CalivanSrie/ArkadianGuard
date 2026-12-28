@@ -23,8 +23,44 @@ pub fn program_data_folder() -> Result<std::path::PathBuf, WinSecError> {
     imp::program_data_folder()
 }
 
+#[cfg(windows)]
+fn program_data_from(stored: &str, windows_folder: &str) -> Option<std::path::PathBuf> {
+    const SYSTEM_DRIVE: &str = "%SystemDrive%";
+    let on_a_drive = |text: &str| {
+        let mut chars = text.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.next() == Some(':')
+            && chars.next() == Some('\\')
+    };
+    if !on_a_drive(windows_folder) {
+        return None;
+    }
+    let folder = match stored.get(..SYSTEM_DRIVE.len()) {
+        Some(start) if start.eq_ignore_ascii_case(SYSTEM_DRIVE) => format!(
+            "{}{}",
+            windows_folder.get(..2)?,
+            stored.get(SYSTEM_DRIVE.len()..)?
+        ),
+        _ => stored.to_owned(),
+    };
+    let plain = on_a_drive(&folder)
+        && !folder.contains(['%', '/'])
+        && !folder.split('\\').any(|part| part == "..");
+    plain.then(|| folder.into())
+}
+
 pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
     imp::profile_folder()
+}
+
+#[cfg(not(windows))]
+pub fn account_name() -> Result<String, WinSecError> {
+    imp::account_name()
+}
+
+#[cfg(windows)]
+pub fn account_name() -> Result<String, WinSecError> {
+    Err(WinSecError::Unsupported)
 }
 
 pub fn system_folder() -> Result<std::path::PathBuf, WinSecError> {
@@ -169,7 +205,51 @@ mod imp {
     }
 
     pub fn program_data_folder() -> Result<std::path::PathBuf, WinSecError> {
-        known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+        use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
+        super::program_data_from(&stored_program_data()?, &windows_folder()?)
+            .ok_or_else(|| os("reading ProgramData from the registry", ERROR_INVALID_DATA))
+    }
+
+    #[allow(unsafe_code)]
+    fn stored_program_data() -> Result<String, WinSecError> {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+        };
+        use windows_sys::w;
+        let mut text = vec![0u16; 1024];
+        let mut bytes = u32::try_from(text.len() * 2).unwrap_or(0);
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList"),
+                w!("ProgramData"),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != 0 {
+            return Err(os("RegGetValueW", status));
+        }
+        Ok(until_zero(&text))
+    }
+
+    #[allow(unsafe_code)]
+    fn windows_folder() -> Result<String, WinSecError> {
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        let mut text = vec![0u16; 1024];
+        let room = u32::try_from(text.len()).unwrap_or(0);
+        let length = unsafe { GetSystemWindowsDirectoryW(text.as_mut_ptr(), room) };
+        if length == 0 || length >= room {
+            return Err(last_error("GetSystemWindowsDirectoryW"));
+        }
+        Ok(until_zero(&text))
+    }
+
+    fn until_zero(text: &[u16]) -> String {
+        let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
+        String::from_utf16_lossy(text.get(..end).unwrap_or_default())
     }
 
     pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
@@ -348,16 +428,54 @@ mod imp {
         Err(WinSecError::Unsupported)
     }
 
+    #[cfg(not(unix))]
+    pub fn account_name() -> Result<String, WinSecError> {
+        Err(WinSecError::Unsupported)
+    }
+
+    #[cfg(unix)]
+    struct Account {
+        name: Vec<u8>,
+        folder: Vec<u8>,
+    }
+
+    #[cfg(unix)]
+    fn failed(code: i32) -> WinSecError {
+        WinSecError::Os {
+            call: "getpwuid_r",
+            code,
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
+        use std::os::unix::ffi::OsStringExt;
+        let folder = std::ffi::OsString::from_vec(account()?.folder);
+        let folder = std::path::PathBuf::from(folder);
+        if folder.is_absolute() {
+            Ok(folder)
+        } else {
+            Err(failed(libc::ENOENT))
+        }
+    }
+
+    #[cfg(unix)]
+    pub fn account_name() -> Result<String, WinSecError> {
+        let name = String::from_utf8_lossy(&account()?.name).into_owned();
+        if name.is_empty() {
+            Err(failed(libc::ENOENT))
+        } else {
+            Ok(name)
+        }
+    }
+
     #[cfg(unix)]
     #[allow(
         unsafe_code,
-        reason = "getpwuid_r fills a struct and a buffer that both live for the call, and its text is copied out before they go"
+        reason = "getpwuid_r fills a struct and a buffer that both live for the call, and its texts are copied out before they go"
     )]
-    pub fn profile_folder() -> Result<std::path::PathBuf, WinSecError> {
-        use std::os::unix::ffi::OsStrExt;
-        const CALL: &str = "getpwuid_r";
+    fn account() -> Result<Account, WinSecError> {
         const MOST_ROOM: usize = 1 << 20;
-        let failed = |code: i32| WinSecError::Os { call: CALL, code };
         let user = unsafe { libc::geteuid() };
         let mut room = vec![0 as libc::c_char; 4096];
         loop {
@@ -382,17 +500,19 @@ mod imp {
             if found.is_null() {
                 return Err(failed(libc::ENOENT));
             }
-            let folder = unsafe { (*found).pw_dir };
-            if folder.is_null() {
-                return Err(failed(libc::ENOENT));
-            }
-            let text = unsafe { std::ffi::CStr::from_ptr(folder) }.to_bytes();
-            let folder = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(text));
-            return if folder.is_absolute() {
-                Ok(folder)
-            } else {
-                Err(failed(libc::ENOENT))
+            let copied = |text: *const libc::c_char| {
+                if text.is_null() {
+                    Vec::new()
+                } else {
+                    unsafe { std::ffi::CStr::from_ptr(text) }
+                        .to_bytes()
+                        .to_vec()
+                }
             };
+            return Ok(Account {
+                name: copied(unsafe { (*found).pw_name }),
+                folder: copied(unsafe { (*found).pw_dir }),
+            });
         }
     }
 
@@ -418,34 +538,13 @@ mod imp {
 
     #[cfg(unix)]
     pub fn restrict_to_owner(folder: &Path, _user: &str) -> Result<(), WinSecError> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        const ONLY_ME: u32 = 0o700;
-        const NOT_MINE: i32 = libc::EPERM;
-        let failed = |call: &'static str| {
-            move |e: std::io::Error| WinSecError::Os {
-                call,
+        crate::make_folder_private(folder).map_err(|e| match e {
+            crate::PrivateError::Refused(why) => WinSecError::NotOnlyMine { why },
+            crate::PrivateError::Io(e) => WinSecError::Os {
+                call: "making the folder private",
                 code: e.raw_os_error().unwrap_or(-1),
-            }
-        };
-        let open = crate::open_without_following(folder).map_err(failed("open"))?;
-        let meta = open.metadata().map_err(failed("fstat"))?;
-        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(WinSecError::Os {
-                call: "fstat",
-                code: NOT_MINE,
-            });
-        }
-        open.set_permissions(std::fs::Permissions::from_mode(ONLY_ME))
-            .map_err(failed("fchmod"))?;
-        let now = open.metadata().map_err(failed("fstat"))?.mode() & 0o7777;
-        if now == ONLY_ME {
-            Ok(())
-        } else {
-            Err(WinSecError::Os {
-                call: "fchmod",
-                code: NOT_MINE,
-            })
-        }
+            },
+        })
     }
 
     #[cfg(not(unix))]
@@ -501,6 +600,19 @@ mod unix_tests {
     #[ignore = "started by the test above with another HOME"]
     fn helper_prints_the_user_folder() {
         println!("folder={}", super::profile_folder().unwrap().display());
+    }
+
+    #[test]
+    fn plat_1_the_account_name_comes_from_the_system_off_windows() {
+        let asked = std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        assert!(asked.status.success());
+        assert_eq!(
+            super::account_name().unwrap(),
+            String::from_utf8(asked.stdout).unwrap().trim_end()
+        );
     }
 
     #[test]
@@ -610,6 +722,74 @@ mod tests {
                 .eq_ignore_ascii_case("C:\\ProgramData"),
             "{}",
             folder.display()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agp_11_no_variable_of_the_program_moves_the_program_data_folder() {
+        let base = std::env::temp_dir().join(format!("arkguard-drive-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("ProgramData")).unwrap();
+        let real = format!("folder={}", program_data_folder().unwrap().display());
+        let elsewhere = base.display().to_string();
+        for drive in [Some(elsewhere.as_str()), Some("Q:"), None] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "acl::tests::helper_prints_the_program_data_folder",
+            ]);
+            for name in ["ProgramData", "ALLUSERSPROFILE", "windir", "SystemRoot"] {
+                child.env(name, &elsewhere);
+            }
+            match drive {
+                Some(drive) => child.env("SystemDrive", drive),
+                None => child.env_remove("SystemDrive"),
+            };
+            let out = child.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(said.contains(&real), "{drive:?}: {said}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "started by the test above with other variables"]
+    fn helper_prints_the_program_data_folder() {
+        match program_data_folder() {
+            Ok(folder) => println!("folder={}", folder.display()),
+            Err(e) => println!("failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn agp_11_only_the_drive_of_windows_stands_in_for_the_variable() {
+        let read = |stored: &str| super::program_data_from(stored, "E:\\Windows");
+        for (stored, folder) in [
+            ("%SystemDrive%\\ProgramData", "E:\\ProgramData"),
+            ("%SYSTEMDRIVE%\\Shared\\Data", "E:\\Shared\\Data"),
+            ("D:\\ProgramData", "D:\\ProgramData"),
+        ] {
+            assert_eq!(read(stored), Some(folder.into()), "{stored}");
+        }
+        for stored in [
+            "",
+            "ProgramData",
+            "%SystemDrive%",
+            "%SystemDrive%ProgramData",
+            "%SystemDrive%\\..\\x",
+            "%OTHER%\\ProgramData",
+            "%SystemDrive%\\%OTHER%",
+            "\\\\server\\share",
+            "D:/ProgramData",
+        ] {
+            assert_eq!(read(stored), None, "{stored}");
+        }
+        assert_eq!(
+            super::program_data_from("%SystemDrive%\\ProgramData", "\\\\server\\Windows"),
+            None
         );
     }
 

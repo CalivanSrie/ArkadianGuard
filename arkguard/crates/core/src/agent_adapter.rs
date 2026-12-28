@@ -715,6 +715,7 @@ pub struct HookView {
     pub lowered: bool,
     pub redacted: Vec<String>,
     pub warnings: Vec<String>,
+    pub asides: Vec<String>,
     pub vault: Vec<VaultEvent>,
     #[serde(skip)]
     pub answer: Answer,
@@ -944,7 +945,7 @@ fn record_hook(
     if let Some(record) = logged
         && let Err(e) = report(&record)
     {
-        view.warnings.push(format!(
+        view.asides.push(format!(
             "this decision is in the agent log but was not shown live ({e})"
         ));
     }
@@ -1138,6 +1139,7 @@ fn checked_or_withheld(
         lowered: false,
         redacted: vec!["check-failed".to_owned()],
         warnings: vec![why.clone()],
+        asides: Vec::new(),
         vault: Vec::new(),
         answer: Answer::Replace(
             withheld_output(input),
@@ -1199,6 +1201,7 @@ fn bare_view(call: &HookCall) -> HookView {
         lowered: false,
         redacted: Vec::new(),
         warnings: Vec::new(),
+        asides: Vec::new(),
         vault: Vec::new(),
         answer: Answer::Silent,
         what: String::new(),
@@ -1600,6 +1603,7 @@ fn decide_with(
         lowered: false,
         redacted: Vec::new(),
         warnings: Vec::new(),
+        asides: Vec::new(),
         vault: Vec::new(),
         answer,
         what,
@@ -1817,14 +1821,22 @@ fn decide_with(
         }
     };
     let mut worst: Option<(Decision, String, String, String, bool)> = None;
+    let mut warnings: Vec<String> = Vec::new();
     for (action, target) in &checks {
         let (decision, rule, why, lowered) = match agent_ops::eval(env, root, action, target) {
-            Ok(v) => (
-                v.verdict.decision,
-                v.verdict.rule_id.clone(),
-                engine_reason(&v.verdict),
-                v.verdict.lowered,
-            ),
+            Ok(v) => {
+                for warning in v.warnings {
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                (
+                    v.verdict.decision,
+                    v.verdict.rule_id.clone(),
+                    engine_reason(&v.verdict),
+                    v.verdict.lowered,
+                )
+            }
             Err(e) if e.kind == ErrorKind::Input => (
                 Decision::RequireApproval,
                 "ADAPTER-CANNOT-CHECK".to_owned(),
@@ -1935,6 +1947,7 @@ fn decide_with(
         Decision::Deny => Answer::Deny(why),
     };
     let mut v = view(Some(decision), Some(rule), what, answer);
+    v.warnings = warnings;
     v.vault = vault;
     v.lowered = lowered && decision == engine_decision;
     Ok(v)
@@ -3941,6 +3954,116 @@ mod tests {
         assert!(matches!(w.answer, Answer::Ask(_)));
     }
 
+    fn told_to_the_user(view: &HookView) -> serde_json::Value {
+        serde_json::from_str(&view.answer.with_warnings(&view.warnings).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn agp_11_the_hook_says_every_time_that_locked_rules_are_not_used() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let read = hook_json("Read", json!({"file_path": ws.join("README.md")}), &ws);
+        let quiet = hook(env, root, &read).unwrap();
+        assert_eq!(quiet.answer, Answer::Silent);
+        assert!(quiet.warnings.is_empty(), "{:?}", quiet.warnings);
+        let secret = hook_json("Read", json!({"file_path": ws.join(".env")}), &ws);
+        let command = hook_json("Bash", json!({"command": "git status && ls src"}), &ws);
+        for (rules, let_through) in [(Some("ALLOW **\n"), json!("ask")), (None, json!(null))] {
+            crate::agent_locked::tests::with_a_locked_folder_of_an_ordinary_user(rules, || {
+                for call in [&read, &read, &secret, &command] {
+                    let view = hook(env, root, call).unwrap();
+                    assert_eq!(view.warnings.len(), 1, "{:?}", view.warnings);
+                    let told = told_to_the_user(&view);
+                    let message = told["systemMessage"].as_str().unwrap();
+                    assert!(
+                        message.contains("the locked agent rules in")
+                            && message.contains("are not used"),
+                        "{message}"
+                    );
+                    let decision = &told["hookSpecificOutput"]["permissionDecision"];
+                    if call == &secret {
+                        assert_eq!(decision, "deny", "{told}");
+                    } else {
+                        assert_eq!(decision, &let_through, "{told}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn agp_11_nothing_is_let_through_while_a_locked_file_cannot_be_used() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let folder = env.dirs.config.join("agent-rules");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{}.txt", workspace_id(root))),
+            "ALLOW **\nALLOW cmd:*\n",
+        )
+        .unwrap();
+        let call = |tool: &str, input| hook_json(tool, input, &ws);
+        let calls = [
+            call("Read", json!({"file_path": ws.join("README.md")})),
+            call("Bash", json!({"command": "cargo build"})),
+            call(
+                "Write",
+                json!({"file_path": ws.join("new.txt"), "content": "x"}),
+            ),
+        ];
+        for call in &calls {
+            assert_eq!(hook(env, root, call).unwrap().answer, Answer::Silent);
+        }
+        crate::agent_locked::tests::with_a_locked_folder_of_an_ordinary_user(
+            Some("DENY cmd:git push*\n"),
+            || {
+                for call in &calls {
+                    let view = hook(env, root, call).unwrap();
+                    assert_eq!(view.rule.as_deref(), Some("LOCKED-RULES-NOT-USED"));
+                    assert!(!view.lowered);
+                    let Answer::Ask(why) = &view.answer else {
+                        panic!("{:?}", view.answer)
+                    };
+                    assert!(why.contains("arkguard policy rules"), "{why}");
+                }
+                let again = hook(env, root, &with_mode(&calls[0], "bypassPermissions")).unwrap();
+                assert!(matches!(again.answer, Answer::Deny(_)));
+            },
+        );
+        assert_eq!(hook(env, root, &calls[0]).unwrap().answer, Answer::Silent);
+    }
+
+    #[test]
+    fn pol_3_the_hook_says_every_time_that_the_users_rules_are_not_used() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let folder = env.dirs.config.join("agent-rules");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(format!("{}.txt", workspace_id(root))),
+            "DENY **\nMAYBE x\n",
+        )
+        .unwrap();
+        let read = hook_json("Read", json!({"file_path": ws.join("README.md")}), &ws);
+        for _ in 0..2 {
+            let view = hook(env, root, &read).unwrap();
+            assert_eq!(view.answer, Answer::Silent);
+            let told = told_to_the_user(&view);
+            let message = told["systemMessage"].as_str().unwrap();
+            assert!(
+                message.contains("your agent rules in") && message.contains("line 2"),
+                "{message}"
+            );
+            assert!(told.get("hookSpecificOutput").is_none(), "{told}");
+        }
+    }
+
     #[test]
     fn cc_12_decisions_are_logged_redacted_and_pruned_by_age() {
         let s = env_setup();
@@ -4075,6 +4198,7 @@ mod tests {
             lowered: false,
             redacted: Vec::new(),
             warnings: Vec::new(),
+            asides: Vec::new(),
             vault: Vec::new(),
             answer: Answer::Ask("why".to_owned()),
             what: String::new(),
@@ -5143,6 +5267,7 @@ mod tests {
             lowered: false,
             redacted: Vec::new(),
             warnings: Vec::new(),
+            asides: Vec::new(),
             vault: Vec::new(),
             answer: Answer::Silent,
             what,
@@ -5592,8 +5717,13 @@ mod tests {
         });
         assert_eq!(lock_was_free, Some(true));
         assert!(
-            view.warnings.iter().any(|w| w.contains("not shown live")),
+            view.asides.iter().any(|w| w.contains("not shown live")),
             "{:?}",
+            view.asides
+        );
+        assert!(
+            view.warnings.is_empty(),
+            "a live view that fails is not repeated in the chat at every call: {:?}",
             view.warnings
         );
         let held = writing();

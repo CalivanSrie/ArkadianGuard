@@ -1,6 +1,6 @@
 use crate::logs::AgentRecord;
 use crate::ops::{Env, ErrorKind, OpError};
-use arkguard_winsec::{PipeServer, pipe_bytes_waiting, pipe_connect, pipe_name};
+use arkguard_winsec::{PipeServer, WinSecError, pipe_bytes_waiting, pipe_connect, pipe_name};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -175,8 +175,10 @@ pub fn report(record: &AgentRecord, time_ms: u64) -> Result<bool, String> {
 }
 
 fn report_on(name: &str, record: &AgentRecord, time_ms: u64) -> Result<bool, String> {
-    let Some(mut file) = pipe_connect(name, HOOK_CONNECT_TRIES).map_err(|e| e.to_string())? else {
-        return Ok(false);
+    let mut file = match pipe_connect(name, HOOK_CONNECT_TRIES) {
+        Ok(Some(file)) => file,
+        Ok(None) | Err(WinSecError::Unsupported) => return Ok(false),
+        Err(other) => return Err(other.to_string()),
     };
     let line = json!({"type": "decision", "time_ms": time_ms, "record": record}).to_string();
     file.write_all(line.as_bytes())
@@ -522,5 +524,33 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(day).unwrap();
         f.write_all(b"not json\n").unwrap();
         assert_eq!(activity(env, "ws1", 50).unwrap().unreadable, 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod where_no_service_can_run {
+    use super::*;
+
+    #[test]
+    fn plat_1_where_no_service_can_run_a_decision_is_not_said_to_be_missing_there() {
+        let decision = AgentRecord {
+            workspace_id: "ws1".into(),
+            agent: "claude-code".into(),
+            event: "pre-tool".into(),
+            tool: "Bash".into(),
+            decision: Some("DENY".into()),
+            rule: None,
+            what: "npm install .".into(),
+            redacted: Vec::new(),
+            call: None,
+            exact: true,
+            lowered: false,
+            input_sha256: None,
+        };
+        assert_eq!(report(&decision, 5), Ok(false));
+        assert!(
+            follow(|_| true).is_err(),
+            "whoever asks for the live view is told"
+        );
     }
 }

@@ -400,6 +400,7 @@ pub fn read_file_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_fs::tests::junction;
     use std::fs;
 
     fn lists() -> (Vec<String>, Vec<String>) {
@@ -496,20 +497,6 @@ mod tests {
         assert_eq!(files, ["a/x.txt"]);
     }
 
-    #[cfg(windows)]
-    fn junction(link: &Path, target: &Path) {
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "mklink /J failed");
-    }
-
-    #[cfg(windows)]
     #[test]
     fn io_2_index_does_not_follow_junctions() {
         let dir = tempfile::tempdir().unwrap();
@@ -549,7 +536,6 @@ mod tests {
         assert!(read_file_bounded(&root, &p("folder"), 10).is_err());
     }
 
-    #[cfg(windows)]
     #[test]
     fn io_2_read_refuses_junction_swapped_in() {
         let dir = tempfile::tempdir().unwrap();
@@ -566,7 +552,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn io_2_read_refuses_file_behind_a_swapped_parent_folder() {
         let dir = tempfile::tempdir().unwrap();

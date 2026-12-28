@@ -12443,7 +12443,8 @@ pub(crate) mod tests {
             code: 5,
         }))
         .unwrap_err();
-        assert!(failed.contains("Windows code 5"), "{failed}");
+        let whose = if cfg!(windows) { "Windows" } else { "system" };
+        assert!(failed.contains(&format!("{whose} code 5")), "{failed}");
     }
 
     #[test]

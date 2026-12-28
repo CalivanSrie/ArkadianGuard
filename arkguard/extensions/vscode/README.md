@@ -1,6 +1,6 @@
 # ArkadianGuard for VS Code and Antigravity IDE
 
-**Pre-release / Non-official.** Version `0.9.1-alpha.1`; extension stores show it as `0.9.1` with a pre-release mark. For testing and evaluation. Free and open source under Apache-2.0.
+**Pre-release / Non-official.** Version `0.9.2-alpha.1`; extension stores show it as `0.9.2` with a pre-release mark. For testing and evaluation. Free and open source under Apache-2.0.
 
 One extension for both editors, tried on 2026-12-29 in VS Code 1.151.1 and in Antigravity IDE 2.10.0 on Windows. **It is an aid and does not catch everything. Check your text yourself before you send it; what you send, run or allow is your responsibility.** It comes as it is, without warranty (`legal/TERMS-OF-USE.md`).
 

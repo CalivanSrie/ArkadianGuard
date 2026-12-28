@@ -1502,15 +1502,7 @@ pub(crate) mod tests {
             ErrorKind::NotFound
         );
         let outside = tempfile::tempdir().unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&folder)
-            .arg(outside.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "mklink /J failed");
+        crate::agent_fs::tests::junction(&folder, outside.path());
         let err = recent_open(&s.env, &id).unwrap_err();
         assert_eq!(err.kind, ErrorKind::Input, "{err:?}");
         assert_eq!(

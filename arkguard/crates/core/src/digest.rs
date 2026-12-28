@@ -22,14 +22,17 @@ pub fn is_sha256_hex(value: &str) -> bool {
 }
 
 pub fn hmac_sha256_hex(key: &[u8], parts: &[&[u8]]) -> String {
-    let Ok(mut mac) = <Hmac<Sha256> as KeyInit>::new_from_slice(key) else {
-        return String::from("hmac-key-rejected");
-    };
+    hmac_sha256_bytes(key, parts)
+        .map_or_else(|| String::from("hmac-key-rejected"), |mac| to_hex(&mac))
+}
+
+pub(crate) fn hmac_sha256_bytes(key: &[u8], parts: &[&[u8]]) -> Option<[u8; 32]> {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).ok()?;
     for part in parts {
         mac.update(&(part.len() as u64).to_le_bytes());
         mac.update(part);
     }
-    to_hex(&mac.finalize().into_bytes())
+    Some(mac.finalize().into_bytes().into())
 }
 
 #[cfg(test)]

@@ -2,6 +2,26 @@
 
 Versions with a label such as `-alpha.1` are pre-releases. There is no official release yet.
 
+## [0.9.2-alpha.1] - 2026-12-29
+
+For Windows x64. **Please update** if you keep your own rules for Claude Code, or if an administrator locks rules for your computer.
+
+### Security
+
+- Rules that an administrator locked for the computer can no longer be hidden by starting Claude Code with another `SystemDrive` variable. The program now takes the place from Windows itself. Both earlier versions have this problem
+- When the file with the locked rules is there but cannot be used, because it is not safe, not readable or has a bad line, nothing that the rules check is let through without asking, your own ALLOW rules included. Before, the calls went on without the locked rules. In the modes `auto` and `bypassPermissions` such a question becomes a refusal
+- A folder for locked rules that ordinary users could change is now reported even after the file in it was deleted
+
+### Fixed
+
+- When your own rules file or the locked rules cannot be used, Claude Code now shows it in the chat at every call. Before, the warning went to a place that Claude Code does not show
+- `arkguard policy rules` names the place where it looks for locked rules, and `arkguard policy check-paths` says when its counts do not hold because the locked rules cannot be used
+
+### Changed
+
+- The Extensions Privacy Notice is version 6. It now names the settings and rules the Claude Code plugin reads, which it read before too, and says where the program will keep its data on macOS and Linux. On Windows nothing that is read or kept changed
+- macOS and Linux: ArkadianVault works there with a key in a file of your account, and rules can be locked by root. On Linux 897 Rust tests pass, 31 still need Windows, and 23 wait until the program may run there. It still refuses to run on both until every part is as strict as on Windows
+
 ## [0.9.1-alpha.1] - 2026-12-29
 
 For Windows x64. **Please update from `0.9.0-alpha.1`**: this version hides secrets that the first one let through.
@@ -41,5 +61,6 @@ First published version, for Windows x64.
 - **VS Code extension**: marks secrets and hidden characters in open files, checks what changed since a snapshot, creates snapshots and rolls back, copies redacted text
 - **Source code** of the engine, the command line program and all three extensions. The browser extension is built and tested, and not in the stores yet
 
+[0.9.2-alpha.1]: https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1
 [0.9.1-alpha.1]: https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.1-alpha.1
 [0.9.0-alpha.1]: https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.0-alpha.1

@@ -1,6 +1,6 @@
 # ArkadianGuard source
 
-The engine, the command line program and the three extensions of version `0.9.1-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
+The engine, the command line program and the three extensions of version `0.9.2-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
 
 ## Layout
 
@@ -47,6 +47,6 @@ pwsh -NoProfile -File scripts\check.ps1
 
 It runs the formatter, `clippy`, every Rust test, the extension tests in Node, and the license and advisory checks. The last two need `cargo install cargo-deny cargo-audit`. One step compiles the program for macOS and Linux and needs `rustup target add x86_64-unknown-linux-gnu aarch64-apple-darwin`.
 
-On macOS and Linux the extension tests pass and `cargo test --locked --workspace` runs, but about 125 Rust tests fail there because they need Windows, most of them for the encrypted vault. The program itself refuses to run there.
+On macOS and Linux the extension tests pass and `cargo test --locked --workspace` runs, but about 30 Rust tests fail there because they need Windows, most of them about drive letters, junctions and how Windows shells read a word. The program itself refuses to run there, so 23 tests that start it are skipped.
 
 Test names start with the rule they prove, for example `red_4_…` for redaction or `agp_13_…` for the agent policy. The code has no comments on purpose: names and tests say what it does.

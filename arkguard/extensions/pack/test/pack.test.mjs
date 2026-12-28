@@ -45,7 +45,7 @@ async function fakeParts(name, extra = {}) {
 }
 
 async function writeRecord(parts, changes) {
-  await writeFile(path.join(parts, "PARTS.json"), JSON.stringify({ record: 1, version: "0.9.1-alpha.1", commit: COMMIT, ...changes }));
+  await writeFile(path.join(parts, "PARTS.json"), JSON.stringify({ record: 1, version: "0.9.2-alpha.1", commit: COMMIT, ...changes }));
 }
 
 async function packerInACopy(name) {
@@ -87,7 +87,7 @@ test("pkg_1 the three packages hold what each extension needs, with the licence 
   }
   assert.ok(vscode.has("[Content_Types].xml"));
   const described = vscode.get("extension.vsixmanifest").toString("utf8");
-  assert.match(described, /Id="arkguard" Version="0\.9\.1-alpha\.1" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
+  assert.match(described, /Id="arkguard" Version="0\.9\.2-alpha\.1" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
   assert.match(described, /PreRelease" Value="true"/);
   assert.ok(![...vscode.keys()].some((name) => name.startsWith("extension/test/")));
 
@@ -218,6 +218,24 @@ test("pkg_4 a package refuses names that Windows or an unpacking program reads i
   assert.throws(() => zip([{ name: "a-b", bytes: "x" }, { name: "A-b/c", bytes: "y" }]), /used in two ways/);
   assert.throws(() => zip([{ name: "Legal/a", bytes: "x" }, { name: "legal/b", bytes: "y" }]), /used in two ways/);
   assert.ok(zip([{ name: "[Content_Types].xml", bytes: "x" }, { name: ".claude-plugin/plugin.json", bytes: "y" }, { name: "console.js", bytes: "z" }]).length > 0);
+});
+
+test("pkg_2 a file is marked as a program for macOS and Linux only when that is asked for", () => {
+  const marks = (file) => {
+    const bytes = zip([file]);
+    const entry = bytes.readUInt32LE(bytes.length - 6);
+    return { system: bytes[entry + 5], mode: bytes.readUInt32LE(entry + 38) >>> 16, bytes };
+  };
+  const plain = marks({ name: "native/arkguard", bytes: "x" });
+  assert.deepEqual([plain.system, plain.mode], [0, 0]);
+  for (const mode of [0o644, 0o755]) {
+    const marked = marks({ name: "native/arkguard", bytes: "x", mode });
+    assert.deepEqual([marked.system, marked.mode], [3, 0o100000 | mode]);
+    assert.equal(unzip(marked.bytes).get("native/arkguard").toString(), "x");
+  }
+  for (const mode of [0, 0o777, 0o4755, 0o100755, "755", null]) {
+    assert.throws(() => zip([{ name: "a", bytes: "x", mode }]), /asks for permissions/, String(mode));
+  }
 });
 
 test("pkg_1 every package carries the terms of use and a README", async () => {
@@ -419,7 +437,7 @@ test("pkg_6 parts are packed only when their record says which commit they come 
     "lost-file": /rust-std-COPYRIGHT-library\.html was not found/,
     "other-commit": /built from commit 0123456789abcdef.* but the source is at ffff/,
     uncommitted: /not committed.*\n.*cli\.js/,
-    "other-version": /version 0\.8\.0-dev, but the extensions are 0\.9\.1-alpha\.1/,
+    "other-version": /version 0\.8\.0-dev, but the extensions are 0\.9\.2-alpha\.1/,
   };
   assert.deepEqual(Object.keys(wanted).filter((name) => reasons[name] === null), []);
   for (const [name, pattern] of Object.entries(wanted)) {
