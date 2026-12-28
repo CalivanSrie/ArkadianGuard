@@ -115,6 +115,11 @@ fn looks_like_code(value: &str) -> bool {
 const MAX_KEY_CHARS: usize = 80;
 const MAX_VALUE_CHARS: usize = 256;
 const MAX_VALUE_CUTS: usize = 16;
+const MAX_QUOTED_BYTES: usize = 4096;
+
+fn is_gap_in_a_line(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\n' | '\r')
+}
 
 fn ends_value(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';')
@@ -619,18 +624,39 @@ fn is_call_or_index(value: &str) -> bool {
         || re(&R, || r"^[A-Za-z_][\w.:]*[(\[].*[)\]][?!;]*$".to_owned()).is_match(value)
 }
 
-fn closing_quote(value: &str, quote: char) -> Option<usize> {
-    let mut letters = value.char_indices().take(MAX_VALUE_CHARS).peekable();
-    while let Some((at, c)) = letters.next() {
-        if c == '\n' {
-            return None;
+fn closing_quote(line: &str, quote: char) -> Option<usize> {
+    let find = |escapes: &[char]| {
+        let mut at = 0;
+        while let Some(c) = line[at..].chars().next() {
+            let rest = &line[at..];
+            let next = at + c.len_utf8();
+            if c == '\'' && quote == '\'' && rest.starts_with(r"'\''") {
+                at += r"'\''".len();
+            } else if c == '\'' && quote == '\'' && rest.starts_with("''") {
+                at += "''".len();
+            } else if escapes.contains(&c) {
+                at = next + line[next..].chars().next().map_or(0, char::len_utf8);
+            } else if c == quote {
+                return Some(at);
+            } else {
+                at = next;
+            }
         }
-        let doubled = c == '\'' && letters.peek().is_some_and(|&(_, next)| next == c);
-        if c == '\\' || (c == quote && doubled) {
-            letters.next_if(|&(_, next)| next != '\n');
-        } else if c == quote {
-            return Some(at);
+        None
+    };
+    match quote {
+        '\'' => find(&['\\']).or_else(|| find(&[])),
+        _ => find(&['\\', '`']).or_else(|| find(&['\\'])),
+    }
+}
+
+fn closing_escaped_quote(line: &str, quote: char) -> Option<usize> {
+    let mut slashes = 0;
+    for (at, c) in line.char_indices() {
+        if c == quote && slashes <= 1 {
+            return Some(at - slashes);
         }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
     }
     None
 }
@@ -640,10 +666,15 @@ pub(crate) fn end_of_quoted(text: &str, start: usize, end: usize, sure: bool) ->
     let Some(quote) = before.next().filter(|c| matches!(c, '"' | '\'')) else {
         return end;
     };
-    if before.next() == Some('\\') {
-        return end;
-    }
-    let Some(close) = closing_quote(&text[start..], quote).map(|at| start + at) else {
+    let line = &text[start..];
+    let line = line.split(['\n', '\r']).next().unwrap_or_default();
+    let line = &line[..line.floor_char_boundary(MAX_QUOTED_BYTES)];
+    let close = if before.next() == Some('\\') {
+        closing_escaped_quote(line, quote)
+    } else {
+        closing_quote(line, quote)
+    };
+    let Some(close) = close.map(|at| start + at) else {
         return end;
     };
     if close <= end {
@@ -672,8 +703,10 @@ fn starts_its_line(text: &str, key_start: usize) -> bool {
 fn only_word_of_the_line(value: &str) -> usize {
     let line = value.lines().next().unwrap_or_default();
     let word = line.split_whitespace().next().unwrap_or_default();
-    let rest = line[word.len()..].trim_start();
-    if line.starts_with(word) && (rest.is_empty() || rest.starts_with(['#', ';'])) {
+    let Some(rest) = line.strip_prefix(word).map(str::trim_start) else {
+        return 0;
+    };
+    if rest.is_empty() || rest.starts_with(['#', ';']) {
         word.trim_end_matches([',', ';', '`']).len()
     } else {
         0
@@ -768,7 +801,7 @@ pub fn data_values(text: &str) -> Vec<Found> {
         if head.ends_with(['=', '!', '<', '>', ':']) {
             continue;
         }
-        let head = head.trim_end_matches([' ', '\t']);
+        let head = head.trim_end_matches(is_gap_in_a_line);
         let bare = head.trim_end_matches(['"', '\'', '*', '`', '\\']);
         if bare.ends_with('\n') {
             continue;
@@ -782,7 +815,7 @@ pub fn data_values(text: &str) -> Vec<Found> {
         let (key, key_start) = match thai {
             Some(name) => ("password", bare.len() - name.len()),
             None => match key_before(bare) {
-                Some(key) => (key, bare.len() - key.len()),
+                Some(key) => (key, bare.trim_end().len() - key.len()),
                 None => continue,
             },
         };
@@ -793,9 +826,9 @@ pub fn data_values(text: &str) -> Vec<Found> {
             continue;
         }
         let value = rest
-            .trim_start_matches([' ', '\t'])
+            .trim_start_matches(is_gap_in_a_line)
             .trim_start_matches("**")
-            .trim_start_matches([' ', '\t']);
+            .trim_start_matches(is_gap_in_a_line);
         let unescaped = value
             .strip_prefix('\\')
             .filter(|v| v.starts_with(['"', '\'']));
@@ -884,7 +917,8 @@ pub fn data_values(text: &str) -> Vec<Found> {
                     end,
                     rule: KEY_VALUE_RULE,
                 });
-                resume = end;
+                let words = value.contains(char::is_whitespace);
+                resume = if words { start } else { end };
                 break;
             }
         }

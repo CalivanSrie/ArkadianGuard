@@ -7,15 +7,17 @@ const WRITTEN_CODE: &str = r"\\(?:e|033|x1[bB]|u001[bB]|u\{1[bB]\})\[[0-9;]*[A-Z
 const UNSEEN: &str = r"[\p{Cf}\p{Default_Ignorable_Code_Point}]+";
 const WRITTEN_UNSEEN: &str = r"(?i:\\u(?:00ad|034f|115f|1160|17b[45]|180[b-f]|200[b-f]|202[a-e]|206[0-9a-f]|3164|fe0[0-9a-f]|feff|ffa0|db40\\ud[cd][0-9a-f]{2}))";
 const TYPED_OVER: &str = r"[^\r\n\x00\x08]\x08";
-const WRITTEN_ESCAPE: &str = r"\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[0-7]{3}|[abefnrtv])";
+const WRITTEN_ESCAPE: &str = r#"\\(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|[0-7]{3}|[abefnrtv]|["'\\])"#;
 const URL_ESCAPE: &str = r"%[0-9A-Fa-f]{2}";
 const OTHER_LETTER: &str = r"[\w&&[^\x00-\x7F]]";
 const ASCII_LETTER: &str = "[0-9A-Za-z_]";
-const TOKEN_START: &str = r"(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-ant-|sk-proj-|sk_(?:live|test)_|rk_(?:live|test)_|npm_|hf_|SG\.|AKIA|ASIA|AIza)[0-9A-Za-z]";
+const TOKEN_START: &str = r"(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-(?:ant|proj|svcacct|admin)-|sk_(?:live|test)_|rk_(?:live|test)_|npm_|hf_|pypi-|eyJ|SG\.|AKIA|ASIA|AIza)[0-9A-Za-z]";
 const AWS_ID_WITH_A_TAIL: &str = "(?:AKIA|ASIA)[0-9A-Z]{16}_";
 
 const NARROWEST_SCREEN: usize = 40;
+const USUAL_SCREENS: [usize; 4] = [79, 80, 119, 120];
 const ERROR_INDENT: usize = 3;
+const ERROR_SLACK: usize = 8;
 const ERROR_LINES: &[&str] = &["    + CategoryInfo ", "    + FullyQualifiedErrorId "];
 
 #[derive(Debug)]
@@ -28,7 +30,7 @@ pub(crate) struct Reading {
 struct Piece {
     here: usize,
     there: usize,
-    copied: bool,
+    stands_for: Option<usize>,
 }
 
 impl Reading {
@@ -46,38 +48,73 @@ impl Reading {
         self.pieces.push(Piece {
             here: self.text.len(),
             there,
-            copied: true,
+            stands_for: None,
         });
         self.text.push_str(from);
     }
 
-    fn space(&mut self, there: usize) {
-        self.stand_in(' ', there);
+    fn insert(&mut self, c: char, there: usize) {
+        self.stand_in(c, there, 0);
     }
 
-    fn stand_in(&mut self, c: char, there: usize) {
+    fn stand_in(&mut self, c: char, there: usize, bytes: usize) {
         self.pieces.push(Piece {
             here: self.text.len(),
             there,
-            copied: false,
+            stands_for: Some(bytes),
         });
         self.text.push(c);
     }
 
-    fn place(&self, at: usize) -> usize {
+    fn byte_in_text(&self, at: usize) -> (usize, usize) {
         let next = self.pieces.partition_point(|p| p.here <= at);
         let Some(piece) = next.checked_sub(1).and_then(|i| self.pieces.get(i)) else {
-            return at;
+            return (at, at + 1);
         };
-        if piece.copied {
-            piece.there + (at - piece.here)
-        } else {
-            piece.there
+        match piece.stands_for {
+            Some(bytes) => (piece.there, piece.there + bytes),
+            None => {
+                let there = piece.there + (at - piece.here);
+                (there, there + 1)
+            }
         }
     }
 
     pub(crate) fn range_in_text(&self, start: usize, end: usize) -> (usize, usize) {
-        (self.place(start), self.place(end.saturating_sub(1)) + 1)
+        let first = self.byte_in_text(start).0;
+        let last = self.byte_in_text(end.saturating_sub(1)).1;
+        (first, last.max(first))
+    }
+}
+
+fn is_part_of_a_token(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=' | '~' | '%')
+}
+
+fn lines_with_places(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_inclusive('\n').scan(0, |at, line| {
+        let start = *at;
+        *at += line.len();
+        Some((start, line.trim_end_matches(['\r', '\n'])))
+    })
+}
+
+fn read_as(escape: &str) -> char {
+    let code = |digits: &str, radix: u32| u32::from_str_radix(digits, radix).ok();
+    let sign = escape.get(1..2).unwrap_or_default();
+    let c = match (escape.starts_with('%'), sign) {
+        (true, _) => code(&escape[1..], 16),
+        (_, "x" | "u") => code(&escape[2..], 16),
+        (_, "n" | "r") => return '\n',
+        (_, "t") => return '\t',
+        (_, "\"" | "'" | "\\") => sign.chars().next().map(u32::from),
+        _ if escape.len() == 4 => code(&escape[1..], 8),
+        _ => None,
+    };
+    match c.and_then(char::from_u32) {
+        Some('\n' | '\r') => '\n',
+        Some(c) if c.is_ascii_graphic() => c,
+        _ => ' ',
     }
 }
 
@@ -91,7 +128,9 @@ pub(crate) fn after_colours(run: &str) -> &str {
     let colours = pattern(&COLOURS, || {
         r"^(?:(?:\x1b|\\(?:e|033|x1[bB]|u001[bB]))\[[0-9;]{0,20}[mK])+".to_owned()
     });
-    let breaks = pattern(&BREAKS, || r"^(?:\\[nrt])+$".to_owned());
+    let breaks = pattern(&BREAKS, || {
+        r"^(?:(?:\\[nrt])+$|(?i:\\u002[27]|\\x2[27]|%2[27]))".to_owned()
+    });
     let end = colours.and_then(|c| c.find(run)).map_or(0, |m| m.end());
     let rest = &run[end..];
     if breaks.is_some_and(|b| b.is_match(rest)) {
@@ -141,14 +180,7 @@ fn goes_on(line: &str, indent: usize) -> bool {
 }
 
 pub(crate) fn with_cut_lines_joined(text: &str) -> Option<Reading> {
-    let mut at = 0;
-    let mut lines = text
-        .split_inclusive('\n')
-        .map(|line| {
-            at += line.len();
-            (at - line.len(), line.trim_end_matches(['\r', '\n']))
-        })
-        .peekable();
+    let mut lines = lines_with_places(text).peekable();
     let mut out = Reading::new();
     while let Some((first_at, first)) = lines.next() {
         if first.len() < NARROWEST_SCREEN {
@@ -160,20 +192,25 @@ pub(crate) fn with_cut_lines_joined(text: &str) -> Option<Reading> {
             Some(at) => first[..at].chars().count() + " : ".len(),
             None => continue,
         };
-        let shown = |line: &str| match line.strip_suffix(' ') {
-            Some(cut) if of_an_error => cut.len(),
-            _ => line.len(),
+        let shown = |line: &str| match of_an_error {
+            true => line.trim_end_matches(' ').len(),
+            false => line.len(),
         };
         let width = first.chars().count();
         let is_full = |line: &str| {
             let letters = line.chars().count();
-            letters == width
-                || (letters >= NARROWEST_SCREEN && !(line.is_ascii() && first.is_ascii()))
+            match of_an_error {
+                true => line.ends_with(' ') && letters + ERROR_SLACK >= width,
+                false if letters == width => true,
+                false => letters >= NARROWEST_SCREEN && !(line.is_ascii() && first.is_ascii()),
+            }
         };
         let mut joined = false;
         let mut last = (first_at, 0, first);
         while let Some(&(next_at, next)) = lines.peek() {
-            let another = of_an_error && next.starts_with("    + ");
+            let margin = next.len() - next.trim_start_matches(' ').len();
+            let another = of_an_error && margin > ERROR_INDENT;
+            let indent = if of_an_error { margin } else { indent };
             if another || !is_full(last.2) || !goes_on(next, indent) {
                 break;
             }
@@ -186,13 +223,41 @@ pub(crate) fn with_cut_lines_joined(text: &str) -> Option<Reading> {
         if joined {
             let (line_at, from, line) = last;
             out.copy(&line[from..], line_at + from);
-            out.stand_in('\n', line_at + line.len() - 1);
+            out.insert('\n', line_at + line.len());
         }
     }
     (!out.text.is_empty()).then_some(out)
 }
 
-pub(crate) fn with_escapes_as_spaces(text: &str) -> Option<Reading> {
+pub(crate) fn with_full_lines_joined(text: &str) -> Option<Reading> {
+    let longest = lines_with_places(text)
+        .map(|(_, line)| line.len())
+        .max()
+        .filter(|&len| len >= USUAL_SCREENS[0])?;
+    let mut lines = lines_with_places(text).peekable();
+    let mut out = Reading::new();
+    let mut open = false;
+    while let Some((at, line)) = lines.next() {
+        let goes_on = lines.peek().is_some_and(|&(_, next)| {
+            line.len() >= USUAL_SCREENS[0]
+                && line.ends_with(is_part_of_a_token)
+                && next.starts_with(is_part_of_a_token)
+                && (line.len() == longest
+                    || line.len() == next.len()
+                    || USUAL_SCREENS.contains(&line.chars().count()))
+        });
+        if open || goes_on {
+            out.copy(line, at);
+        }
+        if open && !goes_on {
+            out.insert('\n', at + line.len());
+        }
+        open = goes_on;
+    }
+    (!out.text.is_empty()).then_some(out)
+}
+
+pub(crate) fn with_escapes_read(text: &str) -> Option<Reading> {
     static EVENTS: OnceLock<Option<Regex>> = OnceLock::new();
     let events = pattern(&EVENTS, || {
         format!(
@@ -203,51 +268,50 @@ pub(crate) fn with_escapes_as_spaces(text: &str) -> Option<Reading> {
     let mut line_start = 0;
     for line in text.split_inclusive('\n') {
         let mut from = 0;
+        let mut pos = 0;
         let mut changed = false;
-        for event in events.find_iter(line) {
+        while let Some(event) = events.find_at(line, pos) {
             let (start, end) = (event.start(), event.end());
             let named = event.as_str();
             let first = named.chars().next().unwrap_or(' ');
-            let at = if !named.is_ascii() {
-                let after = start + first.len_utf8();
-                (after, after)
-            } else if first.is_ascii_alphanumeric() {
+            pos = end;
+            if !named.is_ascii() || first.is_ascii_alphanumeric() {
                 let glued = line[..start]
                     .chars()
                     .next_back()
                     .is_some_and(|c| c.is_alphanumeric() || c == '_');
-                if glued && start >= from {
-                    out.copy(&line[from..start], line_start + from);
-                    out.space(line_start + start);
-                    from = start;
-                    changed = true;
+                let gap = if !named.is_ascii() {
+                    pos = start + first.len_utf8();
+                    Some(pos)
+                } else if named.ends_with('_') {
+                    Some(end - 1)
+                } else {
+                    None
+                };
+                for at in [glued.then_some(start), gap].into_iter().flatten() {
+                    if at >= from && (named.is_ascii() || at > start) {
+                        out.copy(&line[from..at], line_start + from);
+                        out.insert(' ', line_start + at);
+                        from = at;
+                        changed = true;
+                    }
                 }
-                if !named.ends_with('_') {
-                    continue;
-                }
-                (end - 1, end - 1)
-            } else {
-                let before_word = line[end..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric());
-                if !before_word {
-                    continue;
-                }
-                (start, end)
-            };
-            if at.0 < from {
                 continue;
             }
-            out.copy(&line[from..at.0], line_start + from);
-            out.space(line_start + at.0);
-            from = at.1;
+            let read = read_as(named);
+            let before_word = line[end..].starts_with(|c: char| c.is_ascii_alphanumeric());
+            if start < from || (read.is_whitespace() && !before_word) {
+                continue;
+            }
+            out.copy(&line[from..start], line_start + from);
+            out.stand_in(read, line_start + start, end - start);
+            from = end;
             changed = true;
         }
         if changed {
             out.copy(&line[from..], line_start + from);
             if !line.ends_with('\n') {
-                out.space(line_start + line.len().saturating_sub(1));
+                out.insert(' ', line_start + line.len());
             }
         }
         line_start += line.len();
@@ -264,7 +328,7 @@ mod tests {
         let text = "a\u{1b}[32mghp_x\u{1b}[0m b\n\u{e01}ghp_y\nplain\nz\\nghp_w%22AKIAQ";
         for reading in [
             without_unseen_parts(text).unwrap(),
-            with_escapes_as_spaces(text).unwrap(),
+            with_escapes_read(text).unwrap(),
         ] {
             for token in ["ghp_x", "ghp_y", "ghp_w", "AKIAQ"] {
                 let at = reading.text.find(token).unwrap();
@@ -272,18 +336,49 @@ mod tests {
                 assert_eq!(&text[start..end], token);
             }
         }
-        let reading = with_escapes_as_spaces(text).unwrap();
+        let reading = with_escapes_read(text).unwrap();
         assert!(!reading.text.contains("plain"));
         assert!(reading.text.contains(" ghp_y"));
-        for same in [
-            "ghp_x",
-            "plain text",
-            "a\\\\b",
-            "100% sure",
-            "\u{e01}\u{e02} x",
-        ] {
-            assert!(with_escapes_as_spaces(same).is_none(), "{same}");
+        for same in ["ghp_x", "plain text", "100% sure", "\u{e01}\u{e02} x"] {
+            assert!(with_escapes_read(same).is_none(), "{same}");
             assert!(without_unseen_parts(same).is_none(), "{same}");
+        }
+    }
+
+    #[test]
+    fn red_2_written_escapes_are_read_as_what_they_stand_for() {
+        for (text, read) in [
+            (r"a\u0022b\x3dc\046d%26e%3De", "a\"b=c&d&e=e "),
+            (r#"\"a\":\"b\\\"c\""#, "\"a\":\"b\\\"c\" "),
+            (r"C:\\new", r"C:\new "),
+            (r"a\nb\tc", "a\nb\tc "),
+            ("a\u{e01}b\u{e02}c", "a \u{e01} b \u{e02} c "),
+            ("x\u{e01}\u{e02}ghp_a", "x \u{e01}\u{e02}  ghp_a "),
+        ] {
+            let reading = with_escapes_read(text).unwrap();
+            assert_eq!(reading.text, read, "{text}");
+        }
+        let text = r"x\u0022pass\u0022";
+        let reading = with_escapes_read(text).unwrap();
+        let at = reading.text.find("\"pass\"").unwrap();
+        let (start, end) = reading.range_in_text(at, at + "\"pass\"".len());
+        assert_eq!(&text[start..end], r"\u0022pass\u0022");
+    }
+
+    #[test]
+    fn red_2_only_lines_as_wide_as_the_screen_are_joined_to_the_next() {
+        let full = "w".repeat(119);
+        let text = format!("short\n{full}\n{full}\nrest of it\nlast\n");
+        let reading = with_full_lines_joined(&text).unwrap();
+        assert_eq!(reading.text, format!("{full}{full}rest of it\n"));
+        for text in [
+            format!("{}\nnext\n", "w".repeat(60)),
+            format!("{full}.\n next\n"),
+            format!("{full} \nnext\n"),
+            format!("{full}\n"),
+            format!("{}\nnext\n{full}ww\n", "w".repeat(90)),
+        ] {
+            assert!(with_full_lines_joined(&text).is_none(), "{text}");
         }
     }
 

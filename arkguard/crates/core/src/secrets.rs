@@ -13,8 +13,9 @@ const MAX_ROUNDS: usize = 16;
 const MIN_ROUNDS: usize = 3;
 const MAX_REPEATED_BYTES: usize = 12 * 1024 * 1024;
 const EMAIL_RULE: &str = "email-address";
+const ASSIGNED_RULE: &str = "assigned-secret";
 const NAMED_VALUES: [&str; 3] = [
-    "assigned-secret",
+    ASSIGNED_RULE,
     crate::labels::KEY_VALUE_RULE,
     crate::labels::LABEL_RULE,
 ];
@@ -320,22 +321,10 @@ impl SecretRules {
         if first.truncated {
             return first;
         }
-        let Some(found) = self.found_in_other_readings(text, level, off) else {
+        let Some(more) = self.found_in_other_readings(text, level, off, &first.findings) else {
             first.truncated = true;
             return first;
         };
-        let own = own_placeholders(text, |rule| self.placeholder_category(rule));
-        let mut more = Vec::new();
-        for new in found {
-            let known = first
-                .findings
-                .iter()
-                .any(|f| f.start <= new.start && new.end <= f.end);
-            let over_own = own.iter().any(|o| o.start < new.end && new.start < o.end);
-            if !known && !over_own {
-                merge_finding(text, &mut more, new);
-            }
-        }
         if more.is_empty() {
             return first;
         }
@@ -355,62 +344,116 @@ impl SecretRules {
         text: &str,
         level: Tier,
         off: &HashSet<String>,
+        known: &[ContentFinding],
     ) -> Option<Vec<ContentFinding>> {
-        let mut more = Vec::new();
+        let mut new = NewFindings {
+            text,
+            known,
+            own: own_placeholders(text, |rule| self.placeholder_category(rule)),
+            more: Vec::new(),
+        };
         let plain = crate::readings::without_unseen_parts(text);
         let seen = plain.as_ref().map_or(text, |r| &r.text);
+        let in_text = |(start, end): (usize, usize)| match &plain {
+            Some(plain) => plain.range_in_text(start, end),
+            None => (start, end),
+        };
         let joined = crate::readings::with_cut_lines_joined(seen);
-        for (reading, over) in [(joined.as_ref(), plain.as_ref()), (plain.as_ref(), None)] {
-            let Some(reading) = reading else { continue };
+        for reading in [joined.as_ref(), plain.as_ref()].into_iter().flatten() {
             let there = self.scan_as_written(&reading.text, level, off, &[]);
             if there.truncated {
                 return None;
             }
-            more.extend(there.findings.into_iter().map(|mut f| {
-                (f.start, f.end) = reading.range_in_text(f.start, f.end);
-                if let Some(over) = over {
-                    (f.start, f.end) = over.range_in_text(f.start, f.end);
-                }
+            let once = plain.as_ref().is_some_and(|p| std::ptr::eq(p, reading));
+            for mut f in there.findings {
+                let place = reading.range_in_text(f.start, f.end);
+                (f.start, f.end) = if once { place } else { in_text(place) };
                 (f.start, f.end) = whole_letters(text, f.start, f.end);
-                f
-            }));
+                new.add(f)?;
+            }
         }
-        if let Some(reading) = crate::readings::with_escapes_as_spaces(text) {
-            let mut own = own_placeholders(&reading.text, |rule| self.placeholder_category(rule));
-            let view = BlankedText::new(&reading.text, &mut own);
-            let there = view.text.as_ref();
-            let mut add = |rule_id: &str, severity: Severity, keep_prefix: usize, s, e| {
-                if s >= e || view.holds_blank(s, e) {
-                    return;
+        if let Some(reading) = crate::readings::with_full_lines_joined(seen) {
+            for rule in self.secret_rules(level).filter(|r| r.id != ASSIGNED_RULE) {
+                for (s, e) in rule.valid_places(&reading.text) {
+                    let (start, end) = in_text(reading.range_in_text(s, e));
+                    let f = rule.finding(&reading.text[s..e], whole_letters(text, start, end));
+                    let mut lines = text[f.start..f.end].lines();
+                    let on_one_line = lines.next().is_some_and(|line| rule.finds_in(line));
+                    if lines.next().is_some() && !on_one_line {
+                        new.add(f)?;
+                    }
                 }
-                let first = view.place_in_text(s);
-                let (start, end) = reading.range_in_text(first, first + (e - s));
-                let (start, end) = whole_letters(text, start, end);
-                more.push(ContentFinding {
-                    rule_id: rule_id.to_owned(),
-                    category: Category::Secret,
-                    severity,
-                    line: 0,
-                    column: 0,
-                    start,
-                    end,
-                    masked: Masked::of(&there[s..e], keep_prefix),
-                });
+            }
+        }
+        if let Some(reading) = crate::readings::with_escapes_read(text) {
+            self.find_beside_escapes(&reading, level, &mut new)?;
+        }
+        Some(new.more)
+    }
+
+    fn secret_rules(&self, level: Tier) -> impl Iterator<Item = &ContentRule> {
+        self.contents
+            .iter()
+            .filter(move |r| r.category == Category::Secret && r.tier <= level)
+    }
+
+    fn find_beside_escapes(
+        &self,
+        reading: &crate::readings::Reading,
+        level: Tier,
+        new: &mut NewFindings<'_>,
+    ) -> Option<()> {
+        let mut own = own_placeholders(&reading.text, |rule| self.placeholder_category(rule));
+        let view = BlankedText::new(&reading.text, &mut own);
+        let there = view.text.as_ref();
+        let mut add = |rule_id: &str, severity: Severity, keep_prefix: usize, s, e| {
+            let named = NAMED_VALUES.contains(&rule_id);
+            let sure = rule_id != crate::labels::LABEL_RULE;
+            let close = match named {
+                true => crate::labels::end_of_quoted(there, s, e, sure),
+                false => e,
             };
-            for rule in self
-                .contents
-                .iter()
-                .filter(|r| r.category == Category::Secret && r.tier <= level)
-            {
-                for (s, e) in rule.valid_places(there) {
-                    add(&rule.id, rule.severity, rule.keep_prefix, s, e);
+            let e = if view.holds_blank(s, close) { e } else { close };
+            if s >= e || view.holds_blank(s, e) {
+                return Some(());
+            }
+            let first = view.place_in_text(s);
+            let (start, end) = reading.range_in_text(first, first + (e - s));
+            let (start, end) = whole_letters(new.text, start, end);
+            new.add(ContentFinding {
+                rule_id: rule_id.to_owned(),
+                category: Category::Secret,
+                severity,
+                line: 0,
+                column: 0,
+                start,
+                end,
+                masked: Masked::of(&there[s..e], keep_prefix),
+            })
+        };
+        for rule in self.secret_rules(level) {
+            for (s, e) in rule.valid_places(there) {
+                let a_word = there[s..e].chars().all(char::is_alphabetic);
+                if !(a_word && rule.id == ASSIGNED_RULE) {
+                    add(&rule.id, rule.severity, rule.keep_prefix, s, e)?;
                 }
             }
-            for f in crate::labels::setting_values(there) {
-                add(f.rule, Severity::Medium, 0, f.start, f.end);
-            }
         }
-        Some(more)
+        let prose = level >= Tier::Loose;
+        let mut named = if level >= Tier::Data {
+            let mut named = crate::labels::key_values(there, prose);
+            named.extend(crate::labels::data_values(there));
+            named
+        } else {
+            crate::labels::setting_values(there)
+        };
+        if prose {
+            named.extend(crate::labels::loose_rules(there));
+        }
+        for f in named {
+            add(f.rule, Severity::Medium, 0, f.start, f.end)?;
+        }
+        Some(())
     }
 
     fn scan_as_written(
@@ -577,21 +620,47 @@ impl SecretRules {
                 }
             }
         };
-        let add_labeled = |code: Vec<crate::labels::Found>,
+        let add_labeled = |mut code: Vec<crate::labels::Found>,
                            claimed: &mut Vec<(usize, usize)>,
                            findings: &mut Vec<ContentFinding>| {
+            let named_values = |f: &crate::labels::Found| f.rule == crate::labels::KEY_VALUE_RULE;
+            let mut longest = std::collections::HashMap::new();
+            for f in code.iter().filter(|f| named_values(f)) {
+                let end = longest.entry(f.start).or_insert(f.end);
+                *end = f.end.max(*end);
+            }
+            for f in &mut code {
+                if named_values(f) {
+                    f.end = longest[&f.start];
+                }
+            }
             for f in code {
-                if f.start >= f.end || claimed.iter().any(|&(s, e)| s < f.end && f.start < e) {
+                let parts = parts_not_claimed((f.start, f.end), claimed);
+                let whole = parts == [(f.start, f.end)];
+                let from = view.place_in_text(f.start);
+                let to = view.place_in_text(f.end - usize::from(f.end > f.start));
+                let holds_a_token = || {
+                    findings
+                        .iter()
+                        .filter(|t| t.start <= to && from < t.end)
+                        .any(|t| !NAMED_VALUES.contains(&t.rule_id.as_str()))
+                };
+                if !whole && (!named_values(&f) || holds_a_token()) {
                     continue;
                 }
-                let named = Named {
-                    rule_id: f.rule,
-                    category: Category::Secret,
-                    severity: Severity::Medium,
-                    keep_prefix: 0,
-                };
-                if !add(named, (f.start, f.start, f.end), claimed, findings) {
-                    return false;
+                for (start, end) in parts {
+                    if !whole && !text[start..end].contains(char::is_alphanumeric) {
+                        continue;
+                    }
+                    let named = Named {
+                        rule_id: f.rule,
+                        category: Category::Secret,
+                        severity: Severity::Medium,
+                        keep_prefix: 0,
+                    };
+                    if !add(named, (start, start, end), claimed, findings) {
+                        return false;
+                    }
                 }
             }
             true
@@ -645,7 +714,7 @@ impl SecretRules {
         let plain = crate::readings::without_unseen_parts(text);
         let seen = plain.as_ref().map_or(text, |r| &r.text);
         let joined = crate::readings::with_cut_lines_joined(seen);
-        let spaced = crate::readings::with_escapes_as_spaces(text);
+        let spaced = crate::readings::with_escapes_read(text);
         let whole = || {
             std::iter::once(text)
                 .chain(plain.iter().map(|r| r.text.as_str()))
@@ -672,6 +741,52 @@ impl SecretRules {
             ids.push(crate::labels::KEY_VALUE_RULE.to_owned());
         }
         ids
+    }
+}
+
+fn parts_not_claimed(
+    (start, end): (usize, usize),
+    claimed: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let mut taken: Vec<(usize, usize)> = claimed
+        .iter()
+        .copied()
+        .filter(|&(s, e)| s < end && start < e)
+        .collect();
+    taken.sort_unstable();
+    let mut parts = Vec::new();
+    let mut from = start;
+    for (s, e) in taken {
+        if from < s {
+            parts.push((from, s));
+        }
+        from = from.max(e);
+    }
+    if from < end {
+        parts.push((from, end));
+    }
+    parts
+}
+
+struct NewFindings<'a> {
+    text: &'a str,
+    known: &'a [ContentFinding],
+    own: Vec<Hidden>,
+    more: Vec<ContentFinding>,
+}
+
+impl NewFindings<'_> {
+    fn add(&mut self, new: ContentFinding) -> Option<()> {
+        let known = self
+            .known
+            .iter()
+            .any(|f| f.start <= new.start && new.end <= f.end);
+        let next = self.own.partition_point(|o| o.end <= new.start);
+        let over_own = self.own.get(next).is_some_and(|o| o.start < new.end);
+        if !known && !over_own {
+            merge_finding(self.text, &mut self.more, new);
+        }
+        (self.more.len() <= MAX_FINDINGS_PER_TEXT).then_some(())
     }
 }
 
@@ -757,6 +872,19 @@ fn with_whole_numbers(
 }
 
 impl ContentRule {
+    fn finding(&self, value: &str, (start, end): (usize, usize)) -> ContentFinding {
+        ContentFinding {
+            rule_id: self.id.clone(),
+            category: self.category,
+            severity: self.severity,
+            line: 0,
+            column: 0,
+            start,
+            end,
+            masked: Masked::of(value, self.keep_prefix),
+        }
+    }
+
     fn valid_places(&self, text: &str) -> Vec<(usize, usize)> {
         let mut places = Vec::new();
         let mut pos = 0;
@@ -992,9 +1120,7 @@ pub(crate) fn looks_like_placeholder(value: &str) -> bool {
     ];
     let lower = value.to_lowercase();
     let first = lower.chars().next();
-    let in_angles = lower
-        .split_once('<')
-        .is_some_and(|(_, rest)| rest.contains('>'));
+    let in_angles = lower.starts_with('<') && lower.ends_with('>');
     EXACT.contains(&lower.as_str())
         || in_angles
         || CONTAINS.iter().any(|c| lower.contains(c))
@@ -1319,8 +1445,15 @@ mod tests {
             format!("glpat-{}", tail(20)),
             format!("xoxb-{}", tail(30)),
             "AKIAARKGUARDFAKE0001".to_owned(),
+            format!("eyJhbGciOi{0}.eyJ{0}.{0}Zq9", tail(20)),
+            format!("sk-svcacct-{}aZ1", tail(40)),
+            format!("sk-admin-{}aZ1", tail(40)),
+            format!("pypi-AgEIcHlwaS5vcmc{}{}", tail(40), tail(40)),
         ];
         let around = [
+            ("a\u{e01}", ""),
+            ("\u{e01}a\u{e02}", ""),
+            ("3D", ""),
             ("\u{1b}[32m", "\u{1b}[0m"),
             ("\u{1b}[1;38;5;186m", "\u{1b}[m"),
             ("\u{1b}[01;31m\u{1b}[K", "\u{1b}[m\u{1b}[K"),
@@ -1363,6 +1496,11 @@ mod tests {
             let f = &scan.findings[0];
             assert!(split[f.start..f.end].ends_with(&token[6..]), "{split:?}");
             assert!(split[f.start..f.end].starts_with(&token[..6]), "{split:?}");
+        }
+        let short = format!("sk-{}aZ1", tail(40));
+        for before in ["a\u{e01}", "\u{e01}a\u{e02}", "\u{1b}[32m", "\\n", "a%3D"] {
+            let left = left_of(&format!("one\n{before}{short}\ntwo\n"), Tier::Strict);
+            assert_eq!(left, format!("one\n{before}#\ntwo\n"));
         }
         let coloured = "\u{1b}[34mpassword\u{1b}[0m=\u{1b}[32mhunter2x9\u{1b}[0m";
         let scan = rules().scan_prose(coloured);
@@ -1610,6 +1748,332 @@ mod tests {
         );
     }
 
+    const LEVELS: [Tier; 4] = [Tier::Strict, Tier::Data, Tier::Loose, Tier::Report];
+
+    #[test]
+    fn red_2_a_space_of_any_kind_after_a_name_does_not_stop_the_scan() {
+        for space in [
+            "\u{a0}", "\u{3000}", "\u{2003}", "\r", "\u{b}", "\u{85}", " \u{a0}",
+        ] {
+            for value in ["a", "\u{e23}\u{e2b}\u{e31}\u{e2a}", ">", "Hunter2x9"] {
+                for name in ["password:", "Password: ", "password=", "API_TOKEN="] {
+                    let text = format!("one\n{name}{space}{value}\ntwo\n");
+                    for level in LEVELS {
+                        let left = left_of(&text, level);
+                        assert!(left.starts_with("one\n"), "{level:?} {text:?} {left:?}");
+                        if value == "Hunter2x9" {
+                            let may_stay = level < Tier::Data || space == "\r";
+                            assert!(!left.contains(value) || may_stay, "{left:?}");
+                            assert!(left.ends_with("\ntwo\n"), "{level:?} {text:?} {left:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn red_2_a_space_of_any_kind_before_the_colon_is_a_space() {
+        for space in ["\u{a0}", "\u{3000}", "\u{2003}", "\t\u{a0} "] {
+            for name in [
+                "password",
+                "- **Password**",
+                "api_key",
+                "\"password\"",
+                "`secret`",
+            ] {
+                for sep in [":", " =", ": "] {
+                    let text = format!("one\n{name}{space}{sep}Hunter2x9\ntwo\n");
+                    for level in [Tier::Data, Tier::Loose, Tier::Report] {
+                        let left = left_of(&text, level);
+                        assert!(!left.contains("Hunter2x9"), "{level:?} {text:?} {left:?}");
+                    }
+                }
+            }
+        }
+        let text = "password\u{a0}\" : api_key\u{a0}\\u001b[0m\u{2003}\u{3000}\u{1b}:=\napi_key";
+        for level in LEVELS {
+            assert!(left_of(text, level).starts_with("password"));
+        }
+    }
+
+    #[test]
+    fn red_2_two_values_whose_quotes_cross_are_both_hidden() {
+        for text in [
+            "export A='x' DB_PASSWORD='Hunter2x\\' API_TOKEN=\"it's Zq9Vb4Kw1x\"",
+            "API_TOKEN: \"Hunter2x\\\"; DB_PASSWORD='Zq9V\"b4Kw1x'",
+            "api_key: \"x1 y2 'password': 'Hunter2x\"\"'",
+        ] {
+            for level in LEVELS {
+                let left = left_of(text, level);
+                for part in ["Hunter2x", "Zq9V", "b4Kw1x", "x1 y2"] {
+                    assert!(!left.contains(part), "{level:?} {text} {left}");
+                }
+            }
+        }
+        let text = "$token=\"Hunter2x\\\"; $password=\"Zq9V`\"b4Kw1x\"";
+        let left = left_of(text, Tier::Loose);
+        assert!(!left.contains("Zq9V") && !left.contains("b4Kw1x"), "{left}");
+        let text = "password:\\\"abc123x token=\\\"Zq9Vb4Kw1x\"";
+        for level in [Tier::Data, Tier::Loose] {
+            let left = left_of(text, level);
+            assert!(!left.contains("Zq9Vb4Kw1x"), "{level:?} {left}");
+        }
+    }
+
+    #[test]
+    fn red_2_names_and_values_in_a_log_with_written_escapes_are_found() {
+        for text in [
+            r#"{"log":"start\ntoken=Zq9Vb4Kw1x\nend"}"#,
+            r#"{"log":"start\nsecret=Zq9Vb4Kw1x\nend"}"#,
+            r#"{"log":"start\r\napi_key: Zq9Vb4Kw1x\r\nend"}"#,
+            r#"{"log":"start\n\tpwd=Zq9Vb4Kw1x\nend"}"#,
+            r#"{"body":"{\u0022password\u0022:\u0022Zq9Vb4Kw1x\u0022}"}"#,
+            r#"{"url":"/x?a=1\u0026token=Zq9Vb4Kw1x"}"#,
+            "body=user%3Dx%26password%3DZq9Vb4Kw1x%26z%3D1",
+            r"\x22api_key\x22: \x22Zq9Vb4Kw1x\x22",
+        ] {
+            for level in [Tier::Data, Tier::Loose, Tier::Report] {
+                let left = left_of(text, level);
+                assert!(!left.contains("Zq9Vb4Kw1x"), "{level:?} {text} {left}");
+            }
+        }
+        let text = r#"{"log":"start\ntoken=Zq9Vb4Kw1x\nend"}"#;
+        let left = left_of(text, Tier::Data);
+        assert!(left.starts_with(r##"{"log":"start\ntoken=#"##), "{left}");
+        assert!(left.ends_with(r#""}"#), "{left}");
+        let text = r#"{"body":"{\u0022password\u0022:\u0022Zq9Vb4Kw1x\u0022}"}"#;
+        assert_eq!(
+            left_of(text, Tier::Strict),
+            r##"{"body":"{\u0022password\u0022:\u0022#\u0022}"}"##
+        );
+    }
+
+    #[test]
+    fn red_2_a_long_word_that_windows_powershell_cut_is_whole() {
+        let tail = "ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz";
+        let token = format!("ghp_{}", &tail[..36]);
+        let jwt = format!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.{}.{}Zq9",
+            "eyJBUktHVUFSREZBS0U".repeat(8),
+            "ARKGUARDFAKEsig0".repeat(2)
+        );
+        let cut = |text: &str, width: usize| -> String {
+            let letters: Vec<char> = text.chars().collect();
+            let lines: Vec<String> = letters.chunks(width).map(|c| c.iter().collect()).collect();
+            lines.join("\r\n")
+        };
+        let mut cases = Vec::new();
+        for width in [79, 80, 119, 120] {
+            for secret in [&token, &jwt] {
+                for before in [30, 50, 70] {
+                    let said = format!("{} {secret} end", "w".repeat(before + width - 79));
+                    let text = format!("{}\r\nAt line:1 char:239\r\n", cut(&said, width));
+                    cases.push((text, secret.clone()));
+                }
+            }
+        }
+        let id = format!("    + FullyQualifiedErrorId : word word {jwt} end");
+        cases.push((
+            format!(
+                "short\r\n{}  \r\n  {}    \r\n{}\r\n \r\n",
+                &id[..118],
+                &id[118..232],
+                &id[232..]
+            ),
+            jwt.clone(),
+        ));
+        let long = format!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.{}.{}Zq9",
+            "eyJBUktHVUFSREZBS0U".repeat(20),
+            "ARKGUARDFAKEsig0".repeat(2)
+        );
+        let id = format!("    + FullyQualifiedErrorId : word {long} end");
+        cases.push((
+            format!(
+                "short\r\n{}  \r\n  {}    \r\n{}    \r\n{}    \r\n{}\r\n \r\n",
+                &id[..118],
+                &id[118..232],
+                &id[232..346],
+                &id[346..460],
+                &id[460..]
+            ),
+            long.clone(),
+        ));
+        for (text, secret) in &cases {
+            for level in LEVELS {
+                let left: String = left_of(text, level).split_whitespace().collect();
+                assert!(
+                    !left.contains(&secret[secret.len() - 14..]),
+                    "{level:?} {text} {left}"
+                );
+            }
+        }
+        let key = format!("sk-ant-api03-{}", tail.repeat(2));
+        let text = format!("ANTHROPIC_API_KEY={key}\nPORT=80\nLANG=C\n");
+        assert_eq!(
+            left_of(&text, Tier::Strict),
+            "ANTHROPIC_API_KEY=#\nPORT=80\nLANG=C\n",
+            "a token that ends with its line is not joined to the next line"
+        );
+    }
+
+    #[test]
+    fn red_2_every_way_to_write_a_quote_inside_quotes_is_known() {
+        let long = format!(
+            "{{\"password\": \"{}\\\"{}\"}}",
+            "Hunter2x".repeat(40),
+            "Zq9Vb4Kw".repeat(6)
+        );
+        for text in [
+            "DB_PASSWORD='Hunter2x'\\''Zq9Vb4Kw'\n",
+            "$DB_PASSWORD = 'Hunter2x''Zq9Vb4Kw\\'\n",
+            "$DB_PASSWORD = \"Hunter2x`\"Zq9Vb4Kw\"\n",
+            r#"{"log":"{\"password\":\"Hunter2x\\\"Zq9Vb4Kw\"}"}"#,
+            &long,
+        ] {
+            for level in LEVELS {
+                let left = left_of(text, level);
+                assert!(!left.contains("Zq9Vb4Kw"), "{level:?} {text} {left}");
+                assert!(!left.contains("Hunter2x"), "{level:?} {text} {left}");
+            }
+        }
+        for level in [Tier::Strict, Tier::Data] {
+            assert_eq!(
+                left_of(r#"{"password": "Hunter<2x>Zq9Vb4Kw"}"#, level),
+                r##"{"password": "#"}"##
+            );
+            for text in [
+                r#"{"password": "<password>"}"#,
+                r#"{"password": "<your-password-1>"}"#,
+            ] {
+                assert_eq!(left_of(text, level), text);
+            }
+        }
+    }
+
+    #[test]
+    fn tst_2_odd_texts_never_stop_the_scan_or_give_a_wrong_place() {
+        const PIECES: &[&str] = &[
+            "\u{1b}[32m",
+            "\u{1b}[0m",
+            "\u{1b}]8;;https://x/\u{7}",
+            "\u{1b}",
+            "\\u001b[0m",
+            "\\n",
+            "\\r\\n",
+            "\\\"",
+            "\\",
+            "\\\\",
+            "\\\\\\\"",
+            "\"",
+            "'",
+            "''",
+            "'\\''",
+            "`",
+            "`\"",
+            "\0",
+            "\u{8}",
+            "\u{200b}",
+            "\u{ad}",
+            "\u{fe0f}",
+            "\u{feff}",
+            "\u{a0}",
+            "\u{3000}",
+            "\u{85}",
+            "\r",
+            "\u{b}",
+            "\u{e01}\u{e33}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{5bc6}",
+            "\u{e9}",
+            " ",
+            "\t",
+            "\n",
+            "\r\n",
+            "\n       ",
+            " : ",
+            ": ",
+            "=",
+            ":=",
+            ";",
+            ",",
+            "<",
+            ">",
+            "</b>",
+            "%22",
+            "%3D",
+            "%26",
+            "\\u0022",
+            "\\u0026",
+            "{",
+            "}",
+            "(",
+            ")",
+            "password",
+            "PASSWORD",
+            "api_key",
+            "token",
+            "note",
+            "DB_PASSWORD='",
+            "API_TOKEN=\"",
+            "secret: ",
+            "\u{e23}\u{e2b}\u{e31}\u{e2a}\u{e1c}\u{e48}\u{e32}\u{e19}",
+            "    + FullyQualifiedErrorId : ",
+            "Authorization: Bearer ",
+            "postgres://admin:",
+            "@db.example.com/x",
+            "Hunter2x9",
+            "ghp_",
+            "AKIA",
+            "eyJ",
+            "ARKGUARDFAKE0001",
+            "ARKGUARDFAKE0123456789abcdefghijklmn",
+            "[[ARKGUARD:github-token:1]]",
+            "[[ARKGUARD:",
+            "]]",
+            "x",
+            "7",
+            "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+        ];
+        let mut seed = 0x51_2026_1228_u64;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed >> 40).unwrap() % n
+        };
+        for _ in 0..1_500 {
+            let count = 1 + pick(20);
+            let text: String = (0..count).map(|_| PIECES[pick(PIECES.len())]).collect();
+            for level in LEVELS {
+                let scan = rules().scan_level(&text, level, &HashSet::new());
+                let _ = rules().secret_rule_ids(&text);
+                let mut end = 0;
+                for f in &scan.findings {
+                    assert!(text.get(f.start..f.end).is_some_and(|v| !v.is_empty()));
+                    assert!(end <= f.start, "{level:?} {text:?} {:?}", scan.findings);
+                    end = f.end;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tst_2_many_secrets_beside_escapes_stop_the_scan_early() {
+        let token = format!(
+            "\\nghp_{} ",
+            &"ARKGUARDFAKE0123456789abcdefghijklmnopqrstuvwxyz"[..36]
+        );
+        for piece in ["\\tPWD=ab1 ", token.as_str()] {
+            let text = piece.repeat(1_000_000 / piece.len());
+            let started = std::time::Instant::now();
+            let scan = rules().scan_level(&text, Tier::Strict, &HashSet::new());
+            assert!(scan.truncated, "{piece}: {}", scan.findings.len());
+            assert!(started.elapsed().as_secs() < 8, "{:?}", started.elapsed());
+        }
+    }
+
     #[test]
     fn red_2_a_colour_or_a_written_line_break_after_a_secret_is_no_second_secret() {
         let token = format!(
@@ -1650,6 +2114,13 @@ mod tests {
                 let text = format!("{before}Hunter2x{mark}Zq9Vb4Kw{after}");
                 let left = left_of(&text, Tier::Data);
                 assert_eq!(left, format!("{before}#{after}"), "{text}");
+            }
+        }
+        for mark in [";", ",", "\"", "'"] {
+            for name in ["API_TOKEN=", "DB_PASSWORD=", "api_key: "] {
+                let text = format!("a=1\n{name}Hunter2x{mark}Zq9Vb4Kw\nb=2\n");
+                let left = left_of(&text, Tier::Data);
+                assert_eq!(left, format!("a=1\n{name}#\nb=2\n"), "{text}");
             }
         }
         for text in [
