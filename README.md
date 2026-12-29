@@ -77,7 +77,7 @@ It is the same extension in both. Get it from the [Visual Studio Marketplace](ht
 
 Get it from the [Chrome Web Store](https://chromewebstore.google.com/detail/arkadianguard/hdgphekeeklilkbnomdfpaakgbanjefg) or from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/mphiopbmainiphcnilkaodhbhhfoamgi). It checks what you send on 8 AI chat sites.
 
-Both stores review every version first, so they can be behind this page. `0.9.0` is there now, and `0.9.1`, which hides more kinds of secrets, is in review. The browser updates it by itself.
+Both stores review every version before it goes out, so they can be behind this page for some days. The store page shows its version, and the browser updates it by itself.
 
 ### Files
 
@@ -174,7 +174,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 Version `0.9.2-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
-1. 🔄 The same version everywhere: `0.9.1` and then `0.9.2` in the Chrome and Edge stores
+1. 🔄 The same version everywhere: `0.9.2` in the Chrome and Edge stores too, once they have reviewed it
 2. The scan of open files in VS Code on macOS and Linux
 3. `/arkguard` commands for the Claude Code plugin
 4. 🔄 The full program on macOS and Linux, step by step
