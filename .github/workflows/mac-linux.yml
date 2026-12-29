@@ -78,8 +78,10 @@ jobs:
           cargo build --locked -p arkguard-cli
       - name: Claude Code with the plugin and a scripted model on this machine
         run: |
-          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.302
-          node .github/mac-linux/agent-trial.mjs arkguard/plugin/claude-code arkguard/target/debug/arkguard
+          for version in 2.1.302 2.1.358; do
+            npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@$version"
+            node .github/mac-linux/agent-trial.mjs arkguard/plugin/claude-code arkguard/target/debug/arkguard
+          done
 
   static:
     name: Static program on ubuntu-latest

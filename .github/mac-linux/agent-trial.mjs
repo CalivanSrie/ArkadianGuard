@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -30,8 +30,13 @@ const calls = {
     env: ['Read', () => ({ file_path: inProject('.env') })],
     outside: ['Read', () => ({ file_path: process.platform === 'win32' ? 'C:\\Windows\\win.ini' : '/etc/hosts' })],
     push: ['Bash', () => ({ command: 'git push --force', description: 'push' })],
-    write: ['Write', () => ({ file_path: inProject(path.join('src', 'new.txt')), content: 'new text\n' })],
+    write: ['Write', () => ({ file_path: written, content: 'new text\n' })],
+    shell: ['Bash', () => ({ command: 'echo made > made.txt', description: 'make a file' })],
 };
+const written = inProject(path.join('src', 'new.txt'));
+const made = inProject('made.txt');
+const traces = () => [written, made].filter(existsSync);
+const forget = () => [written, made].forEach((file) => rmSync(file, { force: true }));
 
 let given = [];
 const sse = (response, events) => {
@@ -127,6 +132,14 @@ const say = (fits, what, answer) => {
     console.log(`${fits ? 'ok   ' : 'WRONG'} ${what}\n      the model was given: ${seen}`);
 };
 const blocked = (answer) => answer.first?.error === true;
+const refused = (answer, words) => blocked(answer) && words.test(answer.first.text);
+const nothingRuns = async (what) => {
+    for (const scenario of ['read', 'write', 'shell']) {
+        forget();
+        const answer = await ask(scenario);
+        say(refused(answer, /hook/i) && !answer.first.text.includes('hello from the project') && traces().length === 0, `${what}: ${calls[scenario][0]} does not run`, answer);
+    }
+};
 
 console.log(process.platform, process.arch, (await start(claude, ['--version'])).out.trim(), '·', spawnSync(inPlugin, ['--version'], { encoding: 'utf8' }).stdout?.split('\n')[0]);
 let answer = await ask('read');
@@ -135,40 +148,43 @@ say(blocked(answer) && /terms/i.test(answer.first.text), 'before the terms are a
 const terms = await start(inPlugin, ['license']);
 const code = [...terms.out.matchAll(/--accept (\S+)/g)].at(-1)?.[1];
 const accepted = await start(inPlugin, ['license', '--accept', code]);
-const made = await start(inPlugin, ['init', '--workspace', project, '--agent', 'claude-code']);
-console.log(`terms ${accepted.code} · init ${made.code} ${made.code === 0 ? '' : made.err.slice(0, 400)}`);
+const setUp = await start(inPlugin, ['init', '--workspace', project, '--agent', 'claude-code']);
+console.log(`terms ${accepted.code} · init ${setUp.code} ${setUp.code === 0 ? '' : setUp.err.slice(0, 400)}`);
 
 answer = await ask('read');
 say(answer.first?.error === false && answer.first.text.includes('hello from the project'), 'a plain file is read', answer);
 answer = await ask('secret');
 say(answer.first?.error === false && !answer.first.text.includes(secret) && answer.first.text.includes('ARKGUARD:'), 'a secret in a result is replaced before the model gets it', answer);
 answer = await ask('env');
-say(blocked(answer) && !answer.first.text.includes('hunter2'), 'a secret file is denied', answer);
+say(refused(answer, /ArkadianGuard: DENY/) && !answer.first.text.includes('hunter2'), 'ArkadianGuard denies a secret file', answer);
 answer = await ask('outside');
-say(blocked(answer), 'a file outside the project is denied', answer);
+say(refused(answer, /ArkadianGuard: DENY/), 'ArkadianGuard denies a file outside the project', answer);
 answer = await ask('push');
-say(blocked(answer), 'git push --force does not run without a person', answer);
+say(refused(answer, /ArkadianGuard: REQUIRE_APPROVAL/), 'ArkadianGuard asks before git push --force, and without a person it does not run', answer);
 answer = await ask('write');
-say(answer.first !== null, 'a write inside the project reaches a decision', answer);
+say(answer.first?.error === false && existsSync(written), 'a write inside the project is made', answer);
 
-chmodSync(inPlugin, 0o644);
 if (process.platform !== 'win32') {
-    answer = await ask('read');
-    say(blocked(answer), 'a program without the mark for running blocks the call', answer);
+    chmodSync(inPlugin, 0o644);
+    await nothingRuns('a program without the mark for running');
 }
 rmSync(inPlugin);
-answer = await ask('read');
-say(blocked(answer), 'a missing program blocks the call', answer);
-answer = await ask('secret');
-say(blocked(answer) && !answer.first.text.includes(secret), 'a missing program lets no secret through', answer);
+await nothingRuns('a missing program');
 if (process.platform !== 'win32') {
     writeFileSync(inPlugin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    answer = await ask('read');
-    say(blocked(answer), 'a program that fails at once blocks the call', answer);
+    await nothingRuns('a program that fails at once');
     writeFileSync(inPlugin, '#!/bin/sh\nkill -SEGV $$\n', { mode: 0o755 });
-    answer = await ask('read');
-    say(blocked(answer), 'a program that crashes blocks the call', answer);
+    await nothingRuns('a program that crashes');
 }
+
+const hooks = path.join(plugin, 'hooks', 'hooks.json');
+const asShipped = readFileSync(hooks, 'utf8');
+rmSync(inPlugin, { force: true });
+writeFileSync(hooks, asShipped.replace(/,\s*"onFailure": "block"/g, ''));
+forget();
+answer = await ask('write');
+say(existsSync(written), 'the other way round: without onFailure the same write is made, so the setting is what blocks', answer);
+writeFileSync(hooks, asShipped);
 bring();
 answer = await ask('read');
 say(answer.first?.error === false, 'with the program back the file is read again', answer);
