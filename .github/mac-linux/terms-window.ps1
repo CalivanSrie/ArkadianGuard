@@ -108,6 +108,9 @@ for ($page = 0; $page -lt 400 -and -not [Screen]::IsWindowEnabled($accept); $pag
 }
 Test-Fact "Accept turns on at the end of the text, after $page pages" ([Screen]::IsWindowEnabled($accept) -and $page -gt 3)
 Push-Mouse $accept
+Start-Sleep -Milliseconds 1500
+Test-Fact 'a click in the moment Accept turns on is not taken' ([Screen]::IsWindow($window) -and -not $run.Process.HasExited)
+Push-Mouse $accept
 Test-Fact 'the terms window closes' (Wait-For { -not [Screen]::IsWindow($window) } 10)
 $ready = Find-Window 'ArkadianGuard is ready'
 Test-Fact 'the last window says that it is ready' ($ready -ne $none)
