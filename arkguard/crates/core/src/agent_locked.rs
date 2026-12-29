@@ -444,6 +444,9 @@ pub(crate) mod tests {
         std::fs::write(base.join(LOCKED_FOLDER).join(LOCKED_FILE), "ALLOW **\n").unwrap();
         let locked = load_from(&base);
         let absent = load_from(&base.join("nothing-here"));
+        let owner = arkguard_winsec::file_security(&base.join(LOCKED_FOLDER))
+            .unwrap()
+            .owner;
         std::fs::remove_dir_all(&base).unwrap();
         assert!(locked.rules.is_none());
         let LockedState::NotUsed {
@@ -453,7 +456,12 @@ pub(crate) mod tests {
         else {
             panic!("{:?}", locked.state)
         };
-        assert!(why.contains("must be owned by Administrators"), "{why}");
+        let reason = if trusted(&owner) {
+            "only Administrators / SYSTEM may"
+        } else {
+            "must be owned by Administrators"
+        };
+        assert!(why.contains(reason), "{why}");
         assert!(locked.warning().unwrap().contains("are not used"));
         assert!(matches!(absent.state, LockedState::Absent));
         assert!(absent.warning().is_none());

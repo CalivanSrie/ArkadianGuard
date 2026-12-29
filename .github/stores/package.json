@@ -1,0 +1,13 @@
+{
+  "name": "arkguard-publish",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Publishing tools only: they send the signed editor package to the two extension stores and make nothing.",
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "ovsx": "1.5.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.28"
+  }
+}

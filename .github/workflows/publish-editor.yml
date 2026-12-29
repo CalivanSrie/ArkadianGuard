@@ -1,0 +1,212 @@
+name: Publish the editor extension
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-editor-${{ github.event.release.tag_name || 'login' }}
+  cancel-in-progress: false
+
+env:
+  FILES: |-
+    /.github/stores/package.json
+    /.github/stores/package-lock.json
+    /.github/stores/verify-release.mjs
+    /.github/stores/login.mjs
+    /.github/stores/confirm.mjs
+    /arkguard/extensions/pack/unzip.mjs
+    /arkguard/crates/core/rules/release-keys.toml
+  HASHES: |-
+    a1091bab62e1c53b802f071dc97e5a0b935a16f33086f8e7193e17ee93473375  .github/stores/package.json
+    8cf8ffc4e7cca239c2909f957cc7f338dba43d81beb61b0915239850a90e3ae1  .github/stores/package-lock.json
+    0f150d43ce48c696c496d00229bc032bcbe3fb051e00232d823e96639f9ae3cc  .github/stores/verify-release.mjs
+    487dad9fc65417a62760c2b7ece6ec9d620fe2414036df96cb756324e8688deb  .github/stores/login.mjs
+    099cdc07dcec706fbeb4f379a57ef34ca9e48114b9df1316e41edd23639d3b9e  .github/stores/confirm.mjs
+    b0e42ab2c7b6964e7c899818462eedf6a52095a4217442bc754228a994974e39  arkguard/extensions/pack/unzip.mjs
+    ccdbff9389859e9a1dc0074124c80d60b87bfb809005dcd8bee6af94c7f1c159  arkguard/crates/core/rules/release-keys.toml
+
+jobs:
+  guard:
+    name: Only the main branch and its version tags
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: The commit is in the main branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/compare/refs/heads/main...$GITHUB_SHA" --jq .status | grep -qxE 'behind|identical'
+      - name: This workflow, with the hashes and keys it trusts, is the one of the main branch now
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="repos/$GITHUB_REPOSITORY/contents/.github/workflows/publish-editor.yml"
+          now="$(gh api "$file?ref=refs/heads/main" --jq .sha)"
+          here="$(gh api "$file?ref=$GITHUB_SHA" --jq .sha)"
+          echo "main: $now, this commit: $here"
+          test "${#now}" -eq 40 && test "$now" = "$here"
+      - name: Nothing else may use the stores
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open="$(gh api "repos/$GITHUB_REPOSITORY/environments/stores/deployment-branch-policies" --jq '[.branch_policies[] | .type + " " + .name] | sort | join(", ")')"
+          echo "The stores are open to: $open"
+          test "$open" = "branch main, tag v*"
+
+  login:
+    name: Can this workflow publish
+    needs: guard
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: stores
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.FILES }}
+          sparse-checkout-cone-mode: false
+      - name: Only the files that this workflow knows
+        run: sha256sum --check --strict <<< "$HASHES"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Publishing tools, pinned by hash
+        working-directory: .github/stores
+        run: npm ci --ignore-scripts
+      - name: Log in to both stores and send nothing
+        run: node .github/stores/login.mjs
+
+  check:
+    name: Check the signed files
+    needs: guard
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.FILES }}
+          sparse-checkout-cone-mode: false
+      - name: Only the files that this workflow knows
+        run: sha256sum --check --strict <<< "$HASHES"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Take the files of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir signed --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern "*.vsix"
+      - name: Check the signature, the hashes and the version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: node .github/stores/verify-release.mjs signed "$TAG"
+
+  publish:
+    name: Send to ${{ matrix.store }}
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: stores
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        store:
+          - Visual Studio Marketplace
+          - Open VSX
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.FILES }}
+          sparse-checkout-cone-mode: false
+      - name: Only the files that this workflow knows
+        run: sha256sum --check --strict <<< "$HASHES"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Publishing tools, pinned by hash
+        working-directory: .github/stores
+        run: npm ci --ignore-scripts
+      - name: Take the files of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir signed --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern "*.vsix"
+      - name: Check again
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: node .github/stores/verify-release.mjs signed "$TAG" > files.txt
+      - name: Send the signed files
+        if: matrix.store == 'Visual Studio Marketplace'
+        run: |
+          mapfile -t files < files.txt
+          .github/stores/node_modules/.bin/vsce publish --oidc --pre-release --skip-duplicate --packagePath "${files[@]}"
+      - name: Send the signed files
+        if: matrix.store == 'Open VSX'
+        run: |
+          mapfile -t files < files.txt
+          .github/stores/node_modules/.bin/ovsx publish --trusted-publishing --skip-duplicate --packagePath "${files[@]}"
+
+  confirm:
+    name: Compare with ${{ matrix.store }}
+    needs:
+      - check
+      - publish
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        store:
+          - Visual Studio Marketplace
+          - Open VSX
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ env.FILES }}
+          sparse-checkout-cone-mode: false
+      - name: Only the files that this workflow knows
+        run: sha256sum --check --strict <<< "$HASHES"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Take the files of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir signed --pattern SHA256SUMS --pattern SHA256SUMS.sig --pattern "*.vsix"
+      - name: The public file is the signed file
+        env:
+          STORE: ${{ matrix.store }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node .github/stores/verify-release.mjs signed "$TAG" > files.txt
+          mapfile -t files < files.txt
+          node .github/stores/confirm.mjs "$STORE" "$TAG" "${files[@]}"

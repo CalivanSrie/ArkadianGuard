@@ -5,6 +5,7 @@
 **Local-first safety filters for AI agents and AI chats, built as extensions for Claude Code, VS Code, Antigravity IDE and the web browser.**
 
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#-status-and-roadmap)
+[![CI](https://github.com/CalivanSrie/ArkadianGuard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CalivanSrie/ArkadianGuard/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-source)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-help-wanted)

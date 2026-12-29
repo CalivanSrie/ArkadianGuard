@@ -344,13 +344,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    const BELOW_NORMAL: u32 = 0x0000_4000;
+    const ABOVE_NORMAL: u32 = 0x0000_8000;
 
     fn priority_exit(job: &KillOnCloseJob, flags: u32) -> Option<i32> {
         let mut child = job
             .spawn(
                 &mut command(
-                    "exit ([int]((Get-Process -Id $PID).PriorityClass -eq 'BelowNormal') + 10)",
+                    "exit ([int]((Get-Process -Id $PID).PriorityClass -eq 'AboveNormal') + 10)",
                 ),
                 flags,
             )
@@ -362,10 +362,10 @@ mod tests {
     #[test]
     fn ide_6_the_callers_creation_flags_are_kept_with_the_suspended_start() {
         let job = KillOnCloseJob::new().unwrap();
-        assert_eq!(priority_exit(&job, NO_WINDOW | BELOW_NORMAL), Some(11));
+        assert_eq!(priority_exit(&job, NO_WINDOW | ABOVE_NORMAL), Some(11));
         assert_eq!(priority_exit(&job, NO_WINDOW), Some(10));
-        let flags = super::imp::suspended(NO_WINDOW | BELOW_NORMAL);
-        assert_eq!(flags & (NO_WINDOW | BELOW_NORMAL), NO_WINDOW | BELOW_NORMAL);
+        let flags = super::imp::suspended(NO_WINDOW | ABOVE_NORMAL);
+        assert_eq!(flags & (NO_WINDOW | ABOVE_NORMAL), NO_WINDOW | ABOVE_NORMAL);
         assert_eq!(flags & 0x0000_0004, 0x0000_0004);
     }
 
