@@ -112,21 +112,16 @@ Start-Sleep -Milliseconds 1500
 Test-Fact 'a click in the moment Accept turns on is not taken' ([Screen]::IsWindow($window) -and -not $run.Process.HasExited)
 Push-Mouse $accept
 Test-Fact 'the terms window closes' (Wait-For { -not [Screen]::IsWindow($window) } 10)
-$ready = Find-Window 'ArkadianGuard is ready'
-Test-Fact 'the last window says that it is ready' ($ready -ne $none)
-if ($ready -ne $none) { Push-Mouse (Find-Part $ready 'Button' 'Close') }
 $end = Read-End $run
-Test-Fact "the program ends with exit 0 (was $($end.Code))" ($end.Ended -and $end.Code -eq 0)
+Test-Fact "the program ends by itself with exit 0 (was $($end.Code)), with no last window when another program reads the answer" ($end.Ended -and $end.Code -eq 0)
 Test-Fact 'the answer says that the terms were accepted now' ($end.Body -match '"terms":\s*"done-now"')
 $list = Read-Snapshots
 Test-Fact "a command works now (exit $($list.Code))" ($list.Code -eq 0 -and $list.Body -match '"snapshots"')
 
 '== The terms are asked once'
 $run = Start-Setup 'again'
-$ready = Find-Window 'ArkadianGuard is ready'
-Test-Fact 'no terms window comes again' ([Screen]::FindWindowW([NullString]::Value, 'ArkadianGuard Terms of Use') -eq $none)
-if ($ready -ne $none) { Push-Mouse (Find-Part $ready 'Button' 'Close') }
 $end = Read-End $run
+Test-Fact 'the program ends by itself, so no window waits for anybody' $end.Ended
 Test-Fact 'the answer says that they were accepted before' ($end.Code -eq 0 -and $end.Body -match '"terms":\s*"done-before"')
 
 "$failed failed"
