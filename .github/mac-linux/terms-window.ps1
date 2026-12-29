@@ -21,6 +21,7 @@ public static class Screen {
 $null = [Screen]::SetProcessDPIAware()
 $none = [IntPtr]::Zero
 $failed = 0
+Remove-Item Env:CI -ErrorAction SilentlyContinue
 $env:ARKGUARD_HOME = Join-Path $Folder 'home'
 $project = Join-Path $Folder 'project'
 $null = New-Item -ItemType Directory -Force $env:ARKGUARD_HOME, $project
