@@ -44,7 +44,7 @@ What Claude gets       password=[[ARKGUARD:secret-assignment:1]]
 > [!IMPORTANT]
 > This is a **pre-release** for Windows x64. There is no official release yet.
 
-**You need** 64-bit Windows and one of these tools. No account and no administrator rights.
+**You need** 64-bit Windows and one of these tools. No account and no administrator rights. Only the browser extension does without Windows.
 
 | Tool | Tried with |
 |---|---|
@@ -52,6 +52,7 @@ What Claude gets       password=[[ARKGUARD:secret-assignment:1]]
 | Claude Code | 2.1.302 and 2.1.358 |
 | VS Code | 1.151.1 (1.90 is the oldest it accepts) |
 | [Antigravity IDE](https://antigravity.google), Google's code editor built on VS Code | 2.10.0 |
+| Chrome or Edge | Chrome (111 is the oldest it accepts) |
 
 ### Claude Code
 
@@ -72,18 +73,26 @@ Until you accept the terms, every tool call is blocked. That is on purpose: noth
 
 It is the same extension in both. Get it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) for VS Code or from [Open VSX](https://open-vsx.org/extension/arkadianguard/arkguard) for Antigravity IDE, or search for **ArkadianGuard** in the Extensions view. The scan of open files works at once.
 
+### Chrome and Edge
+
+Get it from the [Chrome Web Store](https://chromewebstore.google.com/detail/arkadianguard/hdgphekeeklilkbnomdfpaakgbanjefg) or from [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/mphiopbmainiphcnilkaodhbhhfoamgi). It checks what you send on 8 AI chat sites.
+
+Both stores review every version first, so they can be behind this page. `0.9.0` is there now, and `0.9.1`, which hides more kinds of secrets, is in review. The browser updates it by itself.
+
+### Files
+
 The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) has the plugin as a file, its SHA-256 and how to check the signature.
 
 ## 🔄 Update, turn off or remove
 
-**Update.** Please do, because every version so far closed gaps of the one before: [CHANGELOG.md](CHANGELOG.md) says which. The editors update the extension by themselves unless you turned that off. For Claude Code, run this in a terminal and start Claude Code again:
+**Update.** Please do, because every version so far closed gaps of the one before: [CHANGELOG.md](CHANGELOG.md) says which. Editors and browsers update the extension by themselves unless you turned that off. For Claude Code, run this in a terminal and start Claude Code again:
 
 ```text
 claude plugin marketplace update arkadianguard
 claude plugin update arkguard@arkadianguard
 ```
 
-**Turn off or remove.** In an editor, use the Extensions view. For Claude Code, run one of these and start it again:
+**Turn off or remove.** In an editor or a browser, use its list of extensions. For Claude Code, run one of these and start it again:
 
 ```text
 claude plugin disable arkguard@arkadianguard
@@ -133,7 +142,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 |---|---|---|
 | 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) | Not yet: needs the `arkguard` program |
 | 🧩 **VS Code and Antigravity IDE** | ✅ Pre-release out for [VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) and [Antigravity IDE](https://open-vsx.org/extension/arkadianguard/arkguard) | The scan of open files is built to work there. No package yet |
-| 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | 🔄 Built and tried on the 8 sites in Chrome · waiting for review in the Chrome and Edge stores | Needs no program. Not tried there yet |
+| 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | ✅ Pre-release out for [Chrome](https://chromewebstore.google.com/detail/arkadianguard/hdgphekeeklilkbnomdfpaakgbanjefg) and [Edge](https://microsoftedge.microsoft.com/addons/detail/mphiopbmainiphcnilkaodhbhhfoamgi) · tried on the 8 sites in Chrome | Needs no program, so it can be installed. Not tried there yet |
 
 ## ❓ FAQ
 
@@ -165,7 +174,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 Version `0.9.2-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
-1. 🔄 Browser extension in the Chrome and Edge stores
+1. 🔄 The same version everywhere: `0.9.1` and then `0.9.2` in the Chrome and Edge stores
 2. The scan of open files in VS Code on macOS and Linux
 3. `/arkguard` commands for the Claude Code plugin
 4. 🔄 The full program on macOS and Linux, step by step
