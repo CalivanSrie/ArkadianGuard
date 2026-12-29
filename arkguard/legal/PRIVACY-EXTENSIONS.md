@@ -1,6 +1,6 @@
 # ArkadianGuard Extensions Privacy Notice
 
-Version 6 · 2026-12-29 · applies to the ArkadianGuard extensions `0.9.*` (shown without the label in extension stores, for example `0.9.1` · Pre-release / Non-official): the browser extension, the editor extension (VS Code and Antigravity IDE) and the Claude Code plugin
+Version 7 · 2026-12-29 · applies to the ArkadianGuard extensions `0.9.*` (shown without the label in extension stores, for example `0.9.1` · Pre-release / Non-official): the browser extension, the editor extension (VS Code and Antigravity IDE) and the Claude Code plugin
 
 - **Who is responsible**: Natthaphak Phongsakhot, a natural person in Thailand, operating under the ArkadianHaus brand
 - **Contact**: `legal@arkadianguard.com` · please start the subject with `[PRIVACY]`
@@ -21,7 +21,7 @@ Version 6 · 2026-12-29 · applies to the ArkadianGuard extensions `0.9.*` (show
 
 ## Editor extension (VS Code and Antigravity IDE)
 
-- **What it reads**: the text of documents open in the editor, in memory, also in a folder you have not trusted. The commands to check, create a snapshot and roll back start the `arkguard` program. It reads the project folder and its own settings, and the check looks up package names in the Cargo and Go caches of your user folder.
+- **What it reads**: the text of documents open in the editor, in memory, also in a folder you have not trusted. The commands to check, create a snapshot and roll back start the `arkguard` program, and so does the list of snapshots in the side bar while you have it open in a folder you trust. The program reads the project folder and its own settings, and the check looks up package names in the Cargo and Go caches of your user folder.
 - **What shows**: the Problems list, which other extensions can read, names the kind of finding, never the value. The ArkadianGuard output shows paths, snapshot labels and messages, and the editor may keep it in its own log files.
 - **Clipboard**: Copy redacted text puts text on the clipboard. Your system may keep or sync the clipboard, by your settings.
 

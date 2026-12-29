@@ -1,6 +1,6 @@
 # ArkadianGuard source
 
-The engine, the command line program and the three extensions of version `0.9.2-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
+The engine, the command line program and the three extensions of version `0.9.3-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
 
 ## Layout
 

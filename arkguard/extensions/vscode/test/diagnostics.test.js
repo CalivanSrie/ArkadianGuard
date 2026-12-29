@@ -40,6 +40,62 @@ test("vsc_6 diagnostics name the rule id and kind, never the matched text", asyn
   assert.equal(secret.severity, s.vscode.DiagnosticSeverity.Error);
 });
 
+test("red_1 the editor marks and hides what every shared case says, and leaves the rest alone", async (t) => {
+  const cases = JSON.parse(fs.readFileSync(path.join(h.ARKGUARD_ROOT, "fixtures", "redaction", "shared_cases.json"), "utf8"));
+  const s = h.setup();
+  t.after(s.cleanup);
+  const kinds = [
+    ["js", "strict"],
+    ["txt", "data"],
+  ];
+  const opened = cases.flatMap((shared, i) =>
+    kinds
+      .filter(([, level]) => shared.levels.includes(level))
+      .map(([ext, level]) => ({ shared, level, doc: s.control.openDocument(fileUri(s, `case${i}.${ext}`), shared.text) })),
+  );
+  await s.api.scanner.idle();
+  for (const { shared, level, doc } of opened) {
+    const marked = diagnosticsOf(s, doc).filter((d) => !d.message.endsWith("(unicode)"));
+    assert.equal(marked.length > 0, shared.gone.length > 0, `${shared.name} (${level})`);
+    const covered = marked.map((d) => [doc.offsetAt(d.range.start), doc.offsetAt(d.range.end)]).sort((a, b) => b[0] - a[0]);
+    const left = covered.reduce((text, [start, end]) => text.slice(0, start) + text.slice(end), shared.text);
+    assert.deepEqual(shared.gone.filter((part) => left.includes(part)), [], `${shared.name} (${level})`);
+  }
+  for (const { name, text, gone, stays } of cases) {
+    s.control.setEditor(s.control.openDocument(fileUri(s, "copy.txt"), text));
+    await s.run("arkguard.copyRedacted");
+    const copied = s.control.calls.clipboard.at(-1);
+    assert.deepEqual(gone.filter((part) => copied.includes(part)), [], name);
+    assert.deepEqual(stays.filter((part) => !copied.includes(part)), [], name);
+  }
+  assert.equal(s.control.calls.clipboard.length, cases.length);
+});
+
+test("vsc_6 typing without a pause does not put the scan off for ever", async (t) => {
+  const { createFakeVscode } = require("./fake-vscode");
+  const { DocumentScanner } = require("../src/diagnostics");
+  const { vscode, control } = createFakeVscode();
+  const scans = [];
+  const engine = {
+    scan: async (text) => {
+      scans.push(text);
+      return { findings: [] };
+    },
+    checkText: async () => ({ runs: [{ check: "unicode", status: { status: "completed" }, findings: [] }] }),
+  };
+  const collection = vscode.languages.createDiagnosticCollection("x");
+  const scanner = new DocumentScanner({ vscode, engine, collection, debounceMs: 1_000, maxWaitMs: 60, onEngineFailure: () => {}, onEngineOk: () => {} });
+  t.after(() => scanner.dispose());
+  const doc = control.openDocument(Uri.file(path.resolve("typed.js")), "");
+  const start = Date.now();
+  while (scans.length === 0 && Date.now() - start < 900) {
+    doc.setText(`${doc.getText()}a`);
+    scanner.schedule(doc);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(scans.length > 0, "no scan while the user kept typing");
+});
+
 test("vsc_6 edits rescan, closing clears, and only file, untitled and notebook cell text is scanned", async (t) => {
   const s = h.setup();
   t.after(s.cleanup);

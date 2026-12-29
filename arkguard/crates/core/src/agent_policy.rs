@@ -681,6 +681,7 @@ fn percent_decoded(target: &str, decode: bool) -> String {
     target
 }
 
+pub(crate) const SHORT_NAME: &str = "8.3 short name";
 pub(crate) const SPACE_IN_NAME: &str = "space that is part of the name";
 const BACKSLASH_NAME: &str = "backslash in a name";
 const DOT_OR_SPACE_END: &str = "name that ends with a dot or a space";
@@ -825,10 +826,16 @@ fn canonicalize_text(
     let b = target.as_bytes();
     let drive_relative =
         windows && b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] != b'/';
-    let target = strip_stream_type(&target).to_owned();
+    let file = strip_stream_type(&target);
+    let hidden_stream =
+        windows && file.len() < target.len() && !target[file.len()..].starts_with("::");
+    let target = file.to_owned();
     let mut ambiguous = has_variable(&target).then_some("environment variable");
     if drive_relative {
         ambiguous = ambiguous.or(Some("drive-relative path"));
+    }
+    if hidden_stream {
+        ambiguous = ambiguous.or(Some("variable or named data stream"));
     }
     if keeps_space {
         ambiguous = ambiguous.or(Some(SPACE_IN_NAME));
@@ -918,7 +925,7 @@ fn canonicalize_text(
             } else if is_device_name(seg) {
                 ambiguous = Some("Windows device name");
             } else if is_short_name(seg) {
-                ambiguous = Some("8.3 short name");
+                ambiguous = Some(SHORT_NAME);
             }
             if ambiguous.is_some() {
                 break;
@@ -3915,6 +3922,42 @@ mod tests {
             decide(&ws, "read_file", ".env:other").decision,
             Decision::Deny
         );
+    }
+
+    #[test]
+    fn agp_5_one_colon_before_a_dollar_name_is_a_hidden_stream_and_two_are_the_file() {
+        let ws = win();
+        for target in [
+            "notes.txt:$abc",
+            "notes.txt:$DATA",
+            "I:\\work\\app\\notes.txt:$abc",
+            "src\\a.rs:$INDEX_ALLOCATION",
+        ] {
+            for action in ["read_file", "write_file"] {
+                let v = decide(&ws, action, target);
+                assert_eq!(
+                    (v.decision, v.rule_id.as_str(), v.ambiguous),
+                    (
+                        Decision::Deny,
+                        "RULE-AMBIGUOUS-PATH-BLOCK",
+                        Some("variable or named data stream")
+                    ),
+                    "{action} {target}"
+                );
+            }
+        }
+        for target in [
+            "notes.txt::$DATA",
+            "notes.txt::$data",
+            "src::$INDEX_ALLOCATION",
+        ] {
+            let v = decide(&ws, "read_file", target);
+            assert_eq!(
+                (v.decision, v.ambiguous),
+                (Decision::Allow, None),
+                "{target}"
+            );
+        }
     }
 
     #[test]

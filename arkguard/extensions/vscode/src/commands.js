@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { callCli, EXIT_USAGE } = require("./cli");
+const { NOTEBOOK_CELL } = require("./diagnostics");
 const shapes = require("./shapes");
 const present = require("./present");
 const { WHOLE_FOLDER, WHOLE_TEXT, readPlaces } = require("./scope");
@@ -20,8 +21,10 @@ const RECOVER = ["snapshot", "recover"];
 const READ_TERMS = "Read and accept";
 
 class Commands {
-  constructor({ vscode, output, program, engine, timeouts = {}, platform = process.platform }) {
+  constructor({ vscode, output, program, engine, timeouts = {}, platform = process.platform, onCheck = () => {}, onSnapshots = () => {} }) {
     this.vscode = vscode;
+    this.onCheck = onCheck;
+    this.onSnapshots = onSnapshots;
     this.platform = platform;
     this.output = output;
     this.program = program;
@@ -33,6 +36,8 @@ class Commands {
       terms: timeouts.terms ?? TERMS_TIMEOUT_MS,
     };
     this.busy = false;
+    this.writing = Promise.resolve();
+    this.toldInterrupted = new Set();
     this.lastPlaces = new Map();
   }
 
@@ -132,6 +137,7 @@ class Commands {
         return;
       }
       this.log("The terms are accepted.");
+      this.onSnapshots();
       this.notify("info", "The ArkadianGuard terms are accepted. Now run your command again.");
     }, again);
   }
@@ -161,8 +167,12 @@ class Commands {
     }
   }
 
+  folders() {
+    return (this.vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+  }
+
   async pickFolder() {
-    const folders = (this.vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+    const folders = this.folders();
     if (folders.length === 0) {
       this.notify("warning", "ArkadianGuard needs a workspace folder on this computer. Open a folder first.");
       return undefined;
@@ -182,7 +192,7 @@ class Commands {
     const writes = args.includes("--confirm");
     let result;
     try {
-      result = await callCli(
+      const running = callCli(
         {
           program,
           prefixArgs,
@@ -193,6 +203,11 @@ class Commands {
         },
         okExits,
       );
+      if (writes) {
+        const ended = () => this.onSnapshots();
+        this.writing = running.then(ended, ended);
+      }
+      result = await running;
     } catch (error) {
       if (writes && ["timeout", "too-large", "stopped"].includes(error.kind)) {
         error.recoverFolder = folder;
@@ -203,12 +218,42 @@ class Commands {
     return result;
   }
 
-  async pickSnapshot(folder, placeHolder) {
+  async readSnapshots(folder) {
     const { body } = await this.cli(folder, ["snapshot", "list"], [0], this.timeouts.read);
-    const list = shapes.snapshotList(body);
+    return shapes.snapshotList(body);
+  }
+
+  tellInterrupted(folder) {
+    this.log(`An interrupted snapshot job is waiting in ${folder}. Run "arkguard snapshot recover" in your own terminal to see it.`);
+    this.terminalLine(RECOVER, folder);
+  }
+
+  async listSnapshots(folder) {
+    await this.writing;
+    const list = await this.readSnapshots(folder);
+    if (!list.interrupted) {
+      this.toldInterrupted.delete(folder);
+    } else if (!this.toldInterrupted.has(folder)) {
+      this.toldInterrupted.add(folder);
+      this.tellInterrupted(folder);
+    }
+    return list;
+  }
+
+  async pickTarget(chosen, placeHolder) {
+    const known = chosen && shapes.isId(chosen.id) && this.folders().some((f) => f.uri.fsPath === chosen.folder);
+    if (known) {
+      return { folder: chosen.folder, id: chosen.id };
+    }
+    const folder = await this.pickFolder();
+    const id = folder ? await this.pickSnapshot(folder, placeHolder) : undefined;
+    return id ? { folder, id } : undefined;
+  }
+
+  async pickSnapshot(folder, placeHolder) {
+    const list = await this.readSnapshots(folder);
     if (list.interrupted) {
-      this.log(`An interrupted snapshot job is waiting in ${folder}. Run "arkguard snapshot recover" in your own terminal to see it.`);
-      this.terminalLine(RECOVER, folder);
+      this.tellInterrupted(folder);
     }
     if (list.snapshots.length === 0) {
       this.notify(
@@ -273,6 +318,7 @@ class Commands {
     const ackArgs = ack ? [`--ack-set=${ack.id}`, ...ack.paths.map((p) => `--ack=${p}`)] : [];
     const { code, body } = await this.cli(folder, ["check", "--since", id, ...scopeArgs, ...ackArgs], [0, 1, 2], this.timeouts.work);
     const outcome = shapes.checkOutcome(body, code);
+    this.onCheck({ folder, id, outcome, at: Date.now() });
     this.log(present.checkLines(folder, id, outcome, places.text));
     this.output.show(true);
     const verdict = outcome.report.verdict;
@@ -324,16 +370,13 @@ class Commands {
     }, again);
   }
 
-  checkSinceSnapshot() {
+  checkSinceSnapshot(chosen) {
     return this.guarded("Check AI changes", async () => {
-      const folder = await this.pickFolder();
-      if (!folder) {
+      const target = await this.pickTarget(chosen, "Check the changes made since which snapshot?");
+      if (!target) {
         return;
       }
-      const id = await this.pickSnapshot(folder, "Check the changes made since which snapshot?");
-      if (!id) {
-        return;
-      }
+      const { folder, id } = target;
       const places = await this.pickPlaces(folder);
       if (!places) {
         this.log("Nothing was checked: the question about where changes were expected was not answered.");
@@ -386,16 +429,13 @@ class Commands {
     });
   }
 
-  rollback() {
+  rollback(chosen) {
     return this.guarded("Roll back", async () => {
-      const folder = await this.pickFolder();
-      if (!folder) {
+      const target = await this.pickTarget(chosen, "Roll the folder back to which snapshot?");
+      if (!target) {
         return;
       }
-      const id = await this.pickSnapshot(folder, "Roll the folder back to which snapshot?");
-      if (!id) {
-        return;
-      }
+      const { folder, id } = target;
       const { code, body } = await this.cli(folder, ["rollback", id], [0, 77], this.timeouts.work);
       const preview = shapes.rollbackPreview(body, code);
       this.log(present.rollbackPlanLines(folder, preview));
@@ -457,6 +497,11 @@ class Commands {
           "info",
           `ArkadianGuard rolled ${folder} back to snapshot ${id}.${present.notKeptText(plan.not_in_snapshot.length)}${present.warningText(result.warnings)}`,
         );
+      } else if (outcome.failures.length === 0) {
+        this.notify(
+          "warning",
+          `ArkadianGuard rolled ${folder} back to snapshot ${id}, except for ${plural(outcome.untouched.length, "file")} left as ${outcome.untouched.length === 1 ? "it is" : "they are"}.${present.secretHint(outcome.untouched)} See the ArkadianGuard output for each file and its reason.${present.notKeptText(plan.not_in_snapshot.length)}`,
+        );
       } else {
         this.notify(
           "error",
@@ -466,7 +511,19 @@ class Commands {
     });
   }
 
-  async copyRedacted() {
+  async openPlace(uri, range) {
+    if (!uri || !range) {
+      return;
+    }
+    try {
+      await this.vscode.window.showTextDocument(uri, { selection: range });
+    } catch (error) {
+      this.log(`${uri.fsPath} could not be opened: ${error && error.message ? error.message : error}`);
+      this.notify("warning", "ArkadianGuard could not open this file as text. It may be deleted, moved or not a text file.");
+    }
+  }
+
+  async copyRedacted(options) {
     const editor = this.vscode.window.activeTextEditor;
     if (!editor) {
       this.notify("info", "Open a file first: ArkadianGuard copies the selection or the whole file.");
@@ -474,7 +531,7 @@ class Commands {
     }
     const doc = editor.document;
     const selection = editor.selection;
-    const whole = !selection || selection.isEmpty;
+    const whole = !selection || selection.isEmpty || Boolean(options && options.wholeFile === true);
     const text = whole ? doc.getText() : doc.getText(selection);
     let out;
     try {
@@ -500,7 +557,7 @@ class Commands {
     await this.vscode.env.clipboard.writeText(out.text);
     this.notify(
       "info",
-      `Copied the ${whole ? "file" : "selection"} with ${plural(out.placeholders.length, "value")} replaced by placeholders.`,
+      `Copied the ${whole ? (doc.uri.scheme === NOTEBOOK_CELL ? "cell" : "file") : "selection"} with ${plural(out.placeholders.length, "value")} replaced by placeholders.`,
     );
   }
 }

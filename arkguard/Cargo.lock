@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "arkguard-cli"
-version = "0.9.2-alpha.1"
+version = "0.9.3-alpha.1"
 dependencies = [
  "arkguard-core",
  "arkguard-winsec",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "arkguard-core"
-version = "0.9.2-alpha.1"
+version = "0.9.3-alpha.1"
 dependencies = [
  "arkguard-winsec",
  "base64",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "arkguard-wasm"
-version = "0.9.2-alpha.1"
+version = "0.9.3-alpha.1"
 dependencies = [
  "arkguard-core",
  "serde",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "arkguard-winsec"
-version = "0.9.2-alpha.1"
+version = "0.9.3-alpha.1"
 dependencies = [
  "libc",
  "rustix",

@@ -2,11 +2,14 @@
   "name": "arkguard",
   "displayName": "ArkadianGuard",
   "description": "Checks AI-assisted work on this computer: secrets and hidden characters in open editors, a verdict on what the AI changed since a snapshot, and snapshots with rollback. Pre-release / Non-official.",
-  "version": "0.9.2-alpha.1",
+  "version": "0.9.3-alpha.1",
   "preview": true,
   "private": true,
   "publisher": "arkadianguard",
   "license": "Apache-2.0",
+  "homepage": "https://arkadianguard.com",
+  "repository": { "type": "git", "url": "https://github.com/CalivanSrie/ArkadianGuard.git" },
+  "bugs": { "url": "https://github.com/CalivanSrie/ArkadianGuard/issues" },
   "icon": "media/icon.png",
   "engines": {
     "vscode": "^1.90.0"
@@ -23,16 +26,48 @@
     },
     "virtualWorkspaces": {
       "supported": "limited",
-      "description": "In a virtual workspace only open editor text is scanned in memory; the commands need a folder on this computer."
+      "description": "In a virtual workspace files are not checked: only unsaved editors and notebook cells are scanned in memory. The commands need a folder on this computer."
     }
   },
   "contributes": {
     "commands": [
-      { "command": "arkguard.checkSinceSnapshot", "title": "Check AI changes since a snapshot", "category": "ArkadianGuard" },
-      { "command": "arkguard.createSnapshot", "title": "Create a snapshot", "category": "ArkadianGuard" },
-      { "command": "arkguard.rollback", "title": "Roll back to a snapshot", "category": "ArkadianGuard" },
-      { "command": "arkguard.copyRedacted", "title": "Copy redacted text", "category": "ArkadianGuard" }
+      { "command": "arkguard.checkSinceSnapshot", "title": "Check AI changes since a snapshot", "category": "ArkadianGuard", "icon": "$(checklist)" },
+      { "command": "arkguard.createSnapshot", "title": "Create a snapshot", "category": "ArkadianGuard", "icon": "$(add)" },
+      { "command": "arkguard.rollback", "title": "Roll back to a snapshot", "category": "ArkadianGuard", "icon": "$(discard)" },
+      { "command": "arkguard.copyRedacted", "title": "Copy redacted text", "category": "ArkadianGuard" },
+      { "command": "arkguard.refreshSnapshots", "title": "Refresh the snapshot list", "category": "ArkadianGuard", "icon": "$(refresh)" }
     ],
+    "viewsContainers": {
+      "activitybar": [{ "id": "arkguard", "title": "ArkadianGuard", "icon": "media/arkguard.svg" }]
+    },
+    "views": {
+      "arkguard": [
+        { "id": "arkguard.findings", "name": "Findings in Open Files", "contextualTitle": "ArkadianGuard", "icon": "media/arkguard.svg" },
+        { "id": "arkguard.snapshots", "name": "Snapshots", "contextualTitle": "ArkadianGuard", "icon": "media/arkguard.svg" }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "arkguard.snapshots",
+        "contents": "There are no snapshots of this folder yet. A snapshot can only show and undo what changes after it, so create one before an AI works here.\n[Create a Snapshot](command:arkguard.createSnapshot)",
+        "when": "isWindows && isWorkspaceTrusted && workspaceFolderCount != 0"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "arkguard.createSnapshot", "when": "view == arkguard.snapshots && isWindows && isWorkspaceTrusted && workspaceFolderCount != 0", "group": "navigation@1" },
+        { "command": "arkguard.refreshSnapshots", "when": "view == arkguard.snapshots && isWindows && isWorkspaceTrusted && workspaceFolderCount != 0", "group": "navigation@2" }
+      ],
+      "view/item/context": [
+        { "command": "arkguard.checkSinceSnapshot", "when": "view == arkguard.snapshots && viewItem =~ /^snapshot\\./", "group": "inline@1" },
+        { "command": "arkguard.rollback", "when": "view == arkguard.snapshots && viewItem == snapshot.whole", "group": "inline@2" },
+        { "command": "arkguard.checkSinceSnapshot", "when": "view == arkguard.snapshots && viewItem =~ /^snapshot\\./", "group": "1_check@1" },
+        { "command": "arkguard.rollback", "when": "view == arkguard.snapshots && viewItem == snapshot.whole", "group": "1_check@2" }
+      ],
+      "commandPalette": [
+        { "command": "arkguard.refreshSnapshots", "when": "false" }
+      ]
+    },
     "configuration": {
       "title": "ArkadianGuard",
       "properties": {

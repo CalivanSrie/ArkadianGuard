@@ -1,0 +1,86 @@
+[
+  {
+    "name": "a plain key",
+    "text": "use ghp_ARKGUARDFAKE000000000000000000000000 here",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["ghp_", "ARKGUARDFAKE", "00000000"],
+    "stays": ["use ", " here"]
+  },
+  {
+    "name": "a key in terminal colors",
+    "text": "\u001b[32mghp_ARKGUARDFAKE000000000000000000000000\u001b[0m done",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["ghp_", "ARKGUARDFAKE", "00000000"],
+    "stays": [" done"]
+  },
+  {
+    "name": "a key after a terminal color and a reset with a semicolon",
+    "text": "\u001b[1;38;5;186mAKIAARKGUARDFAKE0001\u001b[m ok",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["AKIA", "ARKGUARDFAKE"],
+    "stays": [" ok"]
+  },
+  {
+    "name": "a key right after a written line break",
+    "text": "log: a\\nghp_ARKGUARDFAKE000000000000000000000000",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["ghp_", "ARKGUARDFAKE", "00000000"],
+    "stays": ["log: "]
+  },
+  {
+    "name": "a key right after a letter of another script",
+    "text": "\u0e01ghp_ARKGUARDFAKE000000000000000000000000 end",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["ghp_", "ARKGUARDFAKE", "00000000"],
+    "stays": ["\u0e01", " end"]
+  },
+  {
+    "name": "a key right after a web code",
+    "text": "q=a%3Dghp_ARKGUARDFAKE000000000000000000000000&x=1",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["ghp_", "ARKGUARDFAKE", "00000000"],
+    "stays": ["q="]
+  },
+  {
+    "name": "a labelled password in terminal colors",
+    "text": "\u001b[34mpassword\u001b[0m=\u001b[32mhunter2x9\u001b[0m",
+    "levels": ["data", "loose", "report"],
+    "gone": ["hunter2x9"],
+    "stays": ["password"]
+  },
+  {
+    "name": "a password in plain text",
+    "text": "password=hunter2",
+    "levels": ["data", "loose", "report"],
+    "gone": ["hunter2"],
+    "stays": ["password="]
+  },
+  {
+    "name": "a private key block",
+    "text": "x\n-----BEGIN RSA PRIVATE KEY-----\nARKGUARDFAKE\n-----END RSA PRIVATE KEY-----\ny",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": ["ARKGUARDFAKE", "BEGIN RSA"],
+    "stays": ["x\n", "\ny"]
+  },
+  {
+    "name": "an ordinary sentence",
+    "text": "hello world, see you at 10",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": [],
+    "stays": ["hello world, see you at 10"]
+  },
+  {
+    "name": "test output in terminal colors",
+    "text": "\u001b[32mok\u001b[0m 12 passed",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": [],
+    "stays": ["\u001b[32mok\u001b[0m 12 passed"]
+  },
+  {
+    "name": "text that is already redacted",
+    "text": "key = [[ARKGUARD:github-token:1]] and more",
+    "levels": ["strict", "data", "loose", "report"],
+    "gone": [],
+    "stays": ["key = [[ARKGUARD:github-token:1]] and more"]
+  }
+]

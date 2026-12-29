@@ -1,4 +1,5 @@
 export const RELEASE_REPO = "CalivanSrie/ArkadianGuard";
+export const PUBLIC_NAMES = Object.freeze([RELEASE_REPO, `https://github.com/${RELEASE_REPO}.git`, `https://github.com/${RELEASE_REPO}/issues`]);
 export const PARTS_RECORD = "PARTS.json";
 export const BUILD_MARKER = ".arkguard-browser-build";
 export const LEGAL = Object.freeze([
@@ -17,7 +18,9 @@ const EDITOR = Object.freeze([
   "[Content_Types].xml",
   "extension.vsixmanifest",
   ...inside("extension", [
+    "CHANGELOG.md",
     "README.md",
+    "media/arkguard.svg",
     "media/icon.png",
     "native/arkguard-engine.mjs",
     "native/arkguard_wasm.wasm",
@@ -28,9 +31,12 @@ const EDITOR = Object.freeze([
     "src/engine.js",
     "src/extension.js",
     "src/present.js",
+    "src/quickfix.js",
     "src/scope.js",
     "src/settings.js",
     "src/shapes.js",
+    "src/status.js",
+    "src/views.js",
     "src/words.js",
     ...LEGAL.map((name) => (name === "LICENSE" ? "LICENSE.txt" : name)),
     ...noticesOf("engine"),

@@ -40,7 +40,7 @@ function computerPattern(name, known) {
   if (pattern === null || known === undefined) {
     return pattern;
   }
-  const whole = new RegExp(`(?<![^\\s"'\`])${literal(known)}(?![^\\s"'\`])`, "g");
+  const whole = new RegExp(`(?<![^\\s"'\`])(?:${[known].flat().map(literal).join("|")})(?![^\\s"'\`])`, "g");
   return { exec: (text) => pattern.exec(text.replace(whole, " ")) };
 }
 

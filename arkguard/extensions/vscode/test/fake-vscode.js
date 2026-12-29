@@ -67,6 +67,55 @@ class Emitter {
   }
 }
 
+class EventEmitter extends Emitter {
+  dispose() {
+    this.listeners = [];
+  }
+}
+
+class ThemeColor {
+  constructor(id) {
+    this.id = id;
+  }
+}
+
+class ThemeIcon {
+  constructor(id, color) {
+    this.id = id;
+    this.color = color;
+  }
+}
+ThemeIcon.File = new ThemeIcon("file");
+ThemeIcon.Folder = new ThemeIcon("folder");
+
+class TreeItem {
+  constructor(labelOrUri, collapsibleState) {
+    if (labelOrUri instanceof Uri) {
+      this.resourceUri = labelOrUri;
+    } else {
+      this.label = labelOrUri;
+    }
+    this.collapsibleState = collapsibleState;
+  }
+}
+
+class CodeAction {
+  constructor(title, kind) {
+    this.title = title;
+    this.kind = kind;
+  }
+}
+
+class WorkspaceEdit {
+  constructor() {
+    this.edits = [];
+  }
+
+  replace(uri, range, text) {
+    this.edits.push({ uri, range, text });
+  }
+}
+
 class FakeDocument {
   constructor(uri, text) {
     this.uri = uri;
@@ -122,8 +171,13 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
     change: new Emitter(),
     close: new Emitter(),
     trust: new Emitter(),
+    folders: new Emitter(),
+    editor: new Emitter(),
+    notebook: new Emitter(),
   };
-  const calls = { info: [], warning: [], error: [], quickPick: [], inputBox: [], clipboard: [] };
+  const views = new Map();
+  const codeActions = [];
+  const calls = { info: [], warning: [], error: [], quickPick: [], inputBox: [], clipboard: [], shown: [], applied: [] };
   const answers = { quickPick: [], inputBox: [], warning: [], error: [] };
   const handlers = new Map();
   const collections = [];
@@ -140,6 +194,14 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
     Selection,
     Diagnostic,
     Uri,
+    EventEmitter,
+    ThemeColor,
+    ThemeIcon,
+    TreeItem,
+    CodeAction,
+    WorkspaceEdit,
+    CodeActionKind: { QuickFix: "quickfix" },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
     DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     workspace: {
@@ -160,9 +222,36 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
       onDidChangeTextDocument: events.change.event,
       onDidCloseTextDocument: events.close.event,
       onDidGrantWorkspaceTrust: events.trust.event,
+      onDidChangeWorkspaceFolders: events.folders.event,
+      applyEdit: async (edit) => {
+        calls.applied.push(edit);
+        for (const { uri, range, text } of edit.edits) {
+          const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+          control.changeDocument(doc, doc.text.slice(0, doc.offsetAt(range.start)) + text + doc.text.slice(doc.offsetAt(range.end)));
+        }
+        return true;
+      },
+      asRelativePath: (uri) => {
+        const root = vscode.workspace.workspaceFolders.find((f) => uri.scheme === f.uri.scheme && uri.fsPath.startsWith(f.uri.fsPath + path.sep));
+        return root ? path.relative(root.uri.fsPath, uri.fsPath) : uri.fsPath;
+      },
     },
     window: {
       activeTextEditor: undefined,
+      activeNotebookEditor: undefined,
+      onDidChangeActiveTextEditor: events.editor.event,
+      onDidChangeActiveNotebookEditor: events.notebook.event,
+      createTreeView: (id, options) => {
+        const view = { id, options, badge: undefined, message: undefined, disposed: false, dispose: () => (view.disposed = true) };
+        views.set(id, view);
+        return view;
+      },
+      showTextDocument: async (uri, options) => {
+        calls.shown.push({ uri, options });
+        if (uri.fsPath.endsWith(".gone")) {
+          throw new Error("no such file");
+        }
+      },
       createOutputChannel: (name) => {
         const channel = { name, lines: [], shown: 0, appendLine: (l) => channel.lines.push(l), append: (t) => channel.lines.push(t), show: () => (channel.shown += 1), clear: () => (channel.lines = []), dispose: () => {} };
         outputs.push(channel);
@@ -197,6 +286,10 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
       },
     },
     languages: {
+      registerCodeActionsProvider: (selector, provider, metadata) => {
+        codeActions.push({ selector, provider, metadata });
+        return { dispose: () => {} };
+      },
       createDiagnosticCollection: (name) => {
         const map = new Map();
         const collection = {
@@ -234,6 +327,13 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
     collections,
     outputs,
     events,
+    views,
+    codeActions,
+    async tree(id, node) {
+      const provider = views.get(id).options.treeDataProvider;
+      const nodes = await provider.getChildren(node);
+      return nodes.map((n) => ({ node: n, item: provider.getTreeItem(n) }));
+    },
     openDocument(uri, text) {
       const doc = new FakeDocument(uri, text);
       vscode.workspace.textDocuments.push(doc);
@@ -249,7 +349,12 @@ function createFakeVscode({ trusted = true, folders = [], settings = {} } = {}) 
       events.close.fire(doc);
     },
     setEditor(doc, selection) {
-      vscode.window.activeTextEditor = { document: doc, selection: selection ?? new Selection(0, 0, 0, 0) };
+      vscode.window.activeTextEditor = doc ? { document: doc, selection: selection ?? new Selection(0, 0, 0, 0) } : undefined;
+      events.editor.fire(vscode.window.activeTextEditor);
+    },
+    setNotebook(cells) {
+      vscode.window.activeNotebookEditor = cells ? { notebook: { getCells: () => cells.map((document) => ({ document })) } } : undefined;
+      events.notebook.fire(vscode.window.activeNotebookEditor);
     },
     grantTrust() {
       vscode.workspace.isTrusted = true;

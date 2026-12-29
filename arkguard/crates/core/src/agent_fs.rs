@@ -1,6 +1,6 @@
 use crate::agent_policy::{
-    AgentVerdict, Decision, PathStyle, RuleSet, SPACE_IN_NAME, Workspace, argument_files,
-    canonicalize, directory_options, evaluate, git_add_targets, is_short_name,
+    AgentVerdict, Canonical, Decision, PathStyle, RuleSet, SHORT_NAME, SPACE_IN_NAME, Workspace,
+    argument_files, canonicalize, directory_options, evaluate, git_add_targets, is_short_name,
     lone_letter_switches, other_readings, short_option_tails, whole_words,
 };
 use crate::agent_rules::{UserRules, evaluate_layers};
@@ -29,6 +29,135 @@ fn native_of(ws: &Workspace, canonical: &str) -> Option<PathBuf> {
     } else {
         to_native(canonical)
     }
+}
+
+pub(crate) fn canonicalize_long(target: &str, ws: &Workspace) -> Canonical {
+    let written = canonicalize(target, ws);
+    if written.ambiguous != Some(SHORT_NAME) || written.as_written.is_some() {
+        return written;
+    }
+    let Some(on_disk) = native_of(ws, &written.path)
+        .and_then(|native| long_names(&native))
+        .filter(|on_disk| !on_disk.contains('%'))
+    else {
+        return written;
+    };
+    let long = canonicalize(&on_disk, ws);
+    let names_the_same_place =
+        native_of(ws, &long.path).is_some_and(|native| native == Path::new(&on_disk));
+    if names_the_same_place && !long.is_url && long.ambiguous.is_none() {
+        long
+    } else {
+        written
+    }
+}
+
+pub(crate) const UNCLEAR_END: &str = "a name in the path ends with a dot or a space, or the path starts with a space — Windows may drop it, so which file is meant is not certain";
+
+const UNCLEAR_PLACE: &str =
+    "leads to a name that ends with a dot or a space, so which file is meant is not certain";
+
+const KEPT_END: &str = "goes through a name that ends with a dot or a space, and a name like this is on disk, so which file is meant is not certain";
+
+const DOTS_THEN_UP: &str = "steps up with .. after a name made only of dots or spaces, which some tools count as a folder and others drop, so which folder is meant is not certain";
+
+const LONGEST_NAME: usize = 255;
+
+pub(crate) fn has_unclear_end(target: &str) -> bool {
+    target.trim() != target || target.split(['/', '\\']).any(name_has_unclear_end)
+}
+
+fn name_has_unclear_end(name: &str) -> bool {
+    name != "." && name != ".." && name.split(':').any(|part| part.ends_with(['.', ' ']))
+}
+
+fn verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    PathBuf::from(match text.strip_prefix("\\\\") {
+        Some(share) => format!("\\\\?\\UNC\\{share}"),
+        None => format!("\\\\?\\{text}"),
+    })
+}
+
+fn kept_end_on_disk(ws: &Workspace, place: &str, seen: &mut Seen) -> Option<String> {
+    if !cfg!(windows) || !has_unclear_end(place) {
+        return None;
+    }
+    let slashes = ['/', '\\'];
+    let whole = match place.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(slashes) => {
+            native_of(ws, &ws.home)?.join(rest.trim_start_matches(slashes))
+        }
+        Some(user) => native_of(ws, &ws.users_base)?.join(user),
+        None => native_of(ws, &ws.root)?.join(place),
+    };
+    let mut folder = PathBuf::new();
+    let mut went_through_dots = false;
+    for part in whole.components() {
+        let unclear = match part {
+            std::path::Component::CurDir => continue,
+            std::path::Component::ParentDir if went_through_dots => {
+                return Some(DOTS_THEN_UP.to_owned());
+            }
+            std::path::Component::ParentDir => {
+                folder.pop();
+                continue;
+            }
+            std::path::Component::Normal(name) => {
+                name.to_str().filter(|name| name_has_unclear_end(name))
+            }
+            _ => None,
+        };
+        let Some(name) = unclear else {
+            folder.push(part);
+            continue;
+        };
+        let file = name.split(':').next().unwrap_or(name);
+        let shortened = file.trim_end_matches(['.', ' ']);
+        let shortest = if shortened.is_empty() {
+            file.len().max(1)
+        } else {
+            shortened.len() + 1
+        };
+        for end in shortest..=file.len().min(shortest + LONGEST_NAME) {
+            seen.places += 1;
+            if seen.places > MAX_DISK_PLACES {
+                return Some(format!(
+                    "needs more than {MAX_DISK_PLACES} looks on disk — too many to check"
+                ));
+            }
+            match seen.entry(&verbatim(&folder.join(&file[..end]))) {
+                Entry::Missing => {}
+                Entry::Failed(e) => return Some(format!("could not be looked up ({e})")),
+                Entry::Found { .. } => return Some(KEPT_END.to_owned()),
+            }
+        }
+        if shortened.is_empty() {
+            went_through_dots = true;
+        } else {
+            folder.push(shortened);
+        }
+    }
+    None
+}
+
+fn long_names(native: &Path) -> Option<String> {
+    let mut existing = PathBuf::new();
+    for part in native.components() {
+        let next = existing.join(part.as_os_str());
+        if matches!(part, std::path::Component::Normal(_)) {
+            match std::fs::symlink_metadata(&next) {
+                Ok(meta) if special_entry(&meta).is_none() => {}
+                Err(e) if cannot_exist(&e, &next) => break,
+                Ok(_) | Err(_) => return None,
+            }
+        }
+        existing = next;
+    }
+    let real = std::fs::canonicalize(&existing).ok()?;
+    let real = PathBuf::from(plain(Path::new(real.to_str()?)));
+    let missing = native.strip_prefix(&existing).ok()?;
+    real.join(missing).to_str().map(str::to_owned)
 }
 
 pub(crate) fn real_glob(glob: &str) -> Option<String> {
@@ -229,7 +358,9 @@ fn look_up(native: &Path, seen: &mut Seen) -> OnDisk {
         None => last,
     };
     let odd = if cfg!(windows) {
-        None
+        real.as_ref()
+            .is_some_and(|r| has_unclear_end(&r.to_string_lossy()))
+            .then_some(UNCLEAR_PLACE)
     } else if real.as_ref().is_some_and(|r| r.to_str().is_none()) {
         Some(NOT_TEXT)
     } else {
@@ -10171,19 +10302,22 @@ fn place_on_disk(
     {
         return disk_issue(rules, ws, layers, local, what, seen);
     }
-    let read_on = keeps_a_space || c.ambiguous == Some("8.3 short name");
+    let read_on = keeps_a_space || c.ambiguous == Some(SHORT_NAME);
     if c.is_url || (c.ambiguous.is_some() && !read_on) {
         return None;
     }
+    let mut in_project = false;
     for path in std::iter::once(&c.path).chain(c.as_written.as_ref()) {
         if !ws.contains(path) {
             continue;
         }
+        in_project = true;
         if let Some(why) = disk_issue(rules, ws, layers, path, what, seen) {
             return Some(why);
         }
     }
-    None
+    let why = in_project.then(|| kept_end_on_disk(ws, place, seen))??;
+    Some(format!("{what} {why}"))
 }
 
 const OTHER_HOME: &str = "starts with ~, and HOME names another folder than the user folder of this system, so where it leads is not certain";
@@ -10326,7 +10460,7 @@ fn target_on_disk(
         return written;
     }
     let canonical = canonicalize(target, ws);
-    let short_name_only = canonical.ambiguous == Some("8.3 short name");
+    let short_name_only = canonical.ambiguous == Some(SHORT_NAME);
     if canonical.ambiguous.is_some() && !short_name_only {
         return written;
     }
@@ -10351,8 +10485,15 @@ fn target_on_disk(
         }
         _ => v,
     };
-    if !ws.paths.is_unix() || v.decision >= Decision::RequireApproval {
+    if v.decision >= Decision::RequireApproval {
         return v;
+    }
+    if !ws.paths.is_unix() {
+        return if has_unclear_end(target) {
+            raise(v, UNCLEAR_END)
+        } else {
+            v
+        };
     }
     if is_file_address(target) {
         return raise(
@@ -12372,7 +12513,7 @@ pub(crate) mod tests {
         assert_eq!((report.checked, report.allow, report.deny), (2, 1, 1));
     }
 
-    fn short_name(dir: &Path, name: &str) -> String {
+    pub(crate) fn short_name(dir: &Path, name: &str) -> String {
         let out = std::process::Command::new("cmd")
             .args(["/C", "dir", "/x", "/a"])
             .arg(dir)
@@ -12380,9 +12521,168 @@ pub(crate) mod tests {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.lines()
-            .find(|l| l.trim_end().ends_with(name))
-            .and_then(|l| l.split_whitespace().rev().nth(1).filter(|s| s.contains('~')).map(str::to_owned))
+            .find(|l| l.split_whitespace().any(|part| part.ends_with(name)))
+            .and_then(|l| l.split_whitespace().find(|part| is_short_name(part)).map(str::to_owned))
             .unwrap_or_else(|| panic!("no 8.3 name for {name} — 8.3 names are off on this drive, so this test cannot run here:\n{text}"))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agp_10_a_name_that_windows_would_shorten_is_looked_up_exactly_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = PathBuf::from(plain(&std::fs::canonicalize(dir.path()).unwrap()));
+        let root = base.join("project-folder");
+        std::fs::create_dir_all(root.join("documents")).unwrap();
+        std::fs::write(root.join("documents").join("a.txt"), "x").unwrap();
+        std::fs::write(root.join("notes.txt"), "inside\n").unwrap();
+        let ws =
+            Workspace::of_this_system(&root.to_string_lossy(), &base.to_string_lossy()).unwrap();
+        let decision = |action: &str, target: &str| {
+            evaluate_on_disk(rules(), &ws, &[], action, target).decision
+        };
+        let slashes = base.to_string_lossy().replace('\\', "/");
+        let unix = format!("/{}{}", slashes[..1].to_ascii_lowercase(), &slashes[2..]);
+        let commands = [
+            "cat ../project-folder./notes.txt".to_owned(),
+            "head -n 1 ../project-folder./notes.txt".to_owned(),
+            "cat \"../project-folder /notes.txt\"".to_owned(),
+            "cat ~/project-folder./notes.txt".to_owned(),
+            "cat documents./a.txt".to_owned(),
+            "cat documents/../documents./a.txt".to_owned(),
+            "rg x documents.".to_owned(),
+            "cat notes.txt.".to_owned(),
+            "cat notes.txt.::$DATA".to_owned(),
+            "git -C ../project-folder. status".to_owned(),
+            "Get-Content ..\\project-folder.\\notes.txt".to_owned(),
+            format!("cat {slashes}/project-folder./notes.txt"),
+            format!("cat {unix}/project-folder./notes.txt"),
+        ];
+        let messages = [
+            "git commit -m \"Fix the bug.\"",
+            "echo \"All done. \"",
+            "rg \"the end.\" src",
+            "ls . .. ./documents/.",
+        ];
+        let quiet_before: Vec<bool> = commands
+            .iter()
+            .map(|c| decision(c, ".") < Decision::RequireApproval)
+            .collect();
+        assert!(
+            quiet_before.iter().filter(|quiet| **quiet).count() >= 9,
+            "{quiet_before:?}"
+        );
+        let said_before = messages.map(|m| decision(m, "."));
+
+        let exact = |place: PathBuf| PathBuf::from(format!("\\\\?\\{}", place.display()));
+        let odd_folders = [
+            base.join("project-folder."),
+            base.join("project-folder "),
+            root.join("documents."),
+        ];
+        for folder in &odd_folders {
+            std::fs::create_dir(exact(folder.clone())).unwrap();
+            for file in ["notes.txt", "a.txt"] {
+                std::fs::write(exact(folder.join(file)), "beside\n").unwrap();
+            }
+        }
+        std::fs::write(exact(root.join("notes.txt.")), "with a dot\n").unwrap();
+        let twin = base
+            .join(short_name(&base, "project-folder."))
+            .join("notes.txt");
+        let inside = short_name(&root, "documents.");
+        let answers: Vec<(String, Decision)> = commands
+            .iter()
+            .cloned()
+            .chain([format!("rg x {inside}")])
+            .map(|c| (c.clone(), decision(&c, ".")))
+            .chain(
+                ["read_file", "grep", "list_dir", "edit_file"].map(|action| {
+                    let target = twin.to_string_lossy();
+                    (format!("{action} {target}"), decision(action, &target))
+                }),
+            )
+            .collect();
+        let said_after = messages.map(|m| decision(m, "."));
+        for folder in odd_folders {
+            std::fs::remove_dir_all(exact(folder)).unwrap();
+        }
+        std::fs::remove_file(exact(root.join("notes.txt."))).unwrap();
+        let silent: Vec<&(String, Decision)> = answers
+            .iter()
+            .filter(|(_, d)| *d < Decision::RequireApproval)
+            .collect();
+        assert!(silent.is_empty(), "{silent:#?}");
+        assert_eq!(said_before, said_after);
+        assert!(said_after[0] < Decision::RequireApproval);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agp_10_every_name_that_windows_would_shorten_is_looked_up_not_only_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = PathBuf::from(plain(&std::fs::canonicalize(dir.path()).unwrap()));
+        let root = base.join("project-folder");
+        for folder in ["documents", "sub"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let ws = here(&root);
+        let decision = |action: &str| evaluate_on_disk(rules(), &ws, &[], action, ".").decision;
+        let top = base.file_name().unwrap().to_string_lossy().into_owned();
+        let commands = [
+            "Get-Content nope.\\..\\..\\project-folder..\\notes.txt".to_owned(),
+            "cat 'documents.\\..\\..\\project-folder..\\notes.txt'".to_owned(),
+            format!("Get-Content ..\\..\\{top}.\\project-folder..\\notes.txt"),
+            "Get-Content sub.\\link..\\notes.txt".to_owned(),
+            "Get-Content sub..\\half...\\notes.txt".to_owned(),
+        ];
+        let message = "git commit -m \"Add docs. / Fix the end. \"";
+        for command in commands.iter().map(String::as_str).chain([message]) {
+            assert!(decision(command) < Decision::RequireApproval, "{command}");
+        }
+        let exact = |place: PathBuf| PathBuf::from(format!("\\\\?\\{}", place.display()));
+        let odd_folders = [
+            base.join("project-folder.."),
+            root.join("sub").join("link.."),
+            root.join("sub").join("half."),
+        ];
+        for folder in &odd_folders {
+            std::fs::create_dir(exact(folder.clone())).unwrap();
+            std::fs::write(exact(folder.join("notes.txt")), "beside\n").unwrap();
+        }
+        let answers = commands.map(|c| (decision(&c), c));
+        let said = decision(message);
+        for folder in odd_folders {
+            std::fs::remove_dir_all(exact(folder)).unwrap();
+        }
+        for (answer, command) in answers {
+            assert_eq!(answer, Decision::RequireApproval, "{command}");
+        }
+        assert!(said < Decision::RequireApproval);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agp_10_a_name_of_only_dots_before_a_step_up_asks() {
+        let (_dir, ws, root) = setup();
+        let decision = |action: &str| evaluate_on_disk(rules(), &ws, &[], action, ".").decision;
+        let name = root.file_name().unwrap().to_string_lossy().into_owned();
+        for command in [
+            "cat 'src\\...\\..\\link..\\o.txt'".to_owned(),
+            "Get-Content src\\....\\..\\link..\\o.txt".to_owned(),
+            "cat src/.../x/../../notes.txt".to_owned(),
+            format!("Get-Content ..\\{name}\\...\\..\\notes.txt"),
+        ] {
+            assert_eq!(decision(&command), Decision::RequireApproval, "{command}");
+        }
+        for command in [
+            "ls ./...",
+            "ls src/../...",
+            "echo wait......",
+            "git diff main...",
+            "git commit -m \"More ... and ../ more\"",
+        ] {
+            assert!(decision(command) < Decision::RequireApproval, "{command}");
+        }
     }
 
     #[test]

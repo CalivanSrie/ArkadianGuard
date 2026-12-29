@@ -18,13 +18,16 @@ const REMOVE = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 };
 const REMOVE_FILE = { force: true, maxRetries: 5, retryDelay: 200 };
 const RELEASE_FOLDER = "github-release";
 const OWN_FILE = /^(arkadianguard-vscode-[\w.-]+-store\.vsix|marketplace\.json|SHA256SUMS\.txt)$/;
-const OWN_RELEASE_FILE = /^(arkadianguard-claude-code-[\w.-]+\.zip|SHA256SUMS)$/;
+const OWN_RELEASE_FILE = /^(arkadianguard-claude-code-[\w.-]+\.zip|arkadianguard-vscode-[\w.-]+-store\.vsix|SHA256SUMS)$/;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 export function storeVersion(version) {
   const found = /^(0\.\d+\.\d+)-(internal|preview|alpha|beta|rc)(\.\d+)?$/.exec(version);
   if (found === null) {
     throw new Error(`${version} cannot go to a store: it needs a pre-release label other than -dev (REL-8), and a version from 1.0.0 needs the owner's own order (REL-1)`);
+  }
+  if (Number(found[1].split(".")[1]) % 2 === 0) {
+    throw new Error(`${version} cannot go to a store as a pre-release: the Marketplace keeps even middle numbers for releases, so use an odd one, such as 0.9 or 0.11 (REL-8)`);
   }
   return found[1];
 }
@@ -41,13 +44,13 @@ async function runVsce(stage, out, target) {
   });
 }
 
-const readmeName = (text) => text.replaceAll("extension/readme.md", "extension/README.md");
+const readmeName = (text) => text.replaceAll("extension/readme.md", "extension/README.md").replaceAll("extension/changelog.md", "extension/CHANGELOG.md");
 const plain = (bytes) => readmeName(bytes.toString("utf8")).replaceAll("&apos;", "&#39;").replace(/[ \t\r\n]*(\/?>|<)[ \t\r\n]*/g, "$1").trim();
 
 export function checkStorePackage(name, made, expected, listed = PACKAGE_FILES.vscode) {
   const files = new Map([...made].map(([file, bytes]) => [readmeName(file), bytes]));
   if (files.size !== made.size) {
-    throw new Error(`${name} holds the README twice, so nothing was kept`);
+    throw new Error(`${name} holds the README twice, or the changelog, so nothing was kept`);
   }
   checkFileList(name, [...files.keys()].map((file) => ({ name: file })), listed);
   const readme = [...made.keys()].find((file) => readmeName(file) === "extension/README.md");
@@ -66,11 +69,19 @@ export function checkStorePackage(name, made, expected, listed = PACKAGE_FILES.v
   }
 }
 
+export function checkChangelog(text, version) {
+  const newest = /^## (\S+)/m.exec(text)?.[1] ?? "missing";
+  if (newest !== version) {
+    throw new Error(`the first entry in the changelog of the editor extension is ${newest}, not ${version}, and people read it in the store`);
+  }
+}
+
 async function editorPackage(read, version, file, run, computer, target, listed) {
   const expected = (await vscodeFiles(read, storeVersion(version), target)).files;
   if (!expected.find((item) => item.name === "extension/README.md").bytes.includes(`\`${version}\``)) {
     throw new Error(`the README of the editor extension does not name ${version}, and the store page has to (REL-2)`);
   }
+  checkChangelog(expected.find((item) => item.name === "extension/CHANGELOG.md").bytes.toString("utf8"), version);
   await mkdir(path.join(REPO_ROOT, "target", "dist"), { recursive: true });
   const work = await mkdtemp(path.join(REPO_ROOT, "target", "dist", "store-stage-"));
   try {
@@ -147,13 +158,13 @@ export async function packStore({ parts = DEFAULT_PARTS, out = DEFAULT_STORE_OUT
   const scan = await editorPackage(read, version, scanName, run, computer, null, PACKAGE_FILES.vscodeScan);
   const plugin = zip(made.files);
   const catalog = Buffer.from(`${JSON.stringify(marketplace(version, zipName, sha256(plugin)), null, 2)}\n`);
-  const packages = Object.entries({ [editorName]: editor, [`${RELEASE_FOLDER}/${zipName}`]: plugin, "marketplace.json": catalog, [scanName]: scan }).map(([file, bytes]) => ({ file, bytes, sha256: sha256(bytes) }));
+  const packages = Object.entries({ [editorName]: editor, [`${RELEASE_FOLDER}/${zipName}`]: plugin, "marketplace.json": catalog, [scanName]: scan, [`${RELEASE_FOLDER}/${editorName}`]: editor }).map(([file, bytes]) => ({ file, bytes, sha256: sha256(bytes) }));
   try {
     await mkdir(path.join(out, RELEASE_FOLDER), { recursive: true });
     for (const item of packages) {
       await writeFile(path.join(out, item.file), item.bytes);
     }
-    await writeFile(path.join(out, RELEASE_FOLDER, "SHA256SUMS"), `${sha256(plugin)}  ${zipName}\n`);
+    await writeFile(path.join(out, RELEASE_FOLDER, "SHA256SUMS"), `${sha256(plugin)}  ${zipName}\n${sha256(editor)}  ${editorName}\n`);
     await writeFile(path.join(out, "SHA256SUMS.txt"), packages.map((item) => `${item.sha256}  ${item.file}\n`).join(""));
   } catch (error) {
     await clearOut(out);

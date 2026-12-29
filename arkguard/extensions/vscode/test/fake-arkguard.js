@@ -45,6 +45,9 @@ const finish = () => {
   } else if (rule.json !== undefined) {
     process.stdout.write(`${JSON.stringify(rule.json, null, 2)}\n`);
   }
+  if (rule.noteEnd) {
+    fs.appendFileSync(recordFile, `${JSON.stringify({ argv: ["ended", ...argv] })}\n`);
+  }
   process.exitCode = rule.exit ?? 0;
 };
 if (rule.sleepMs) {

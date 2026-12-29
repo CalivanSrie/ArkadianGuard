@@ -25,6 +25,24 @@ test("arc_6 the WebAssembly engine meets the website redaction cases", async () 
   }
 });
 
+test("red_1 the WebAssembly engine meets every shared case at every level it names", async () => {
+  const cases = JSON.parse(await readFile(path.join(root, "fixtures", "redaction", "shared_cases.json"), "utf8"));
+  const missed = [];
+  for (const { name, text, levels, gone, stays } of cases) {
+    assert.ok(["data", "loose", "report"].every((level) => levels.includes(level)), name);
+    for (const level of levels) {
+      const out = await engine.redact(text, level);
+      const shown = gone.filter((part) => out.text.includes(part));
+      const lost = stays.filter((part) => !out.text.includes(part));
+      if (shown.length > 0 || lost.length > 0 || (gone.length === 0 && out.text !== text)) {
+        missed.push({ name, level, shown, lost });
+      }
+    }
+  }
+  assert.deepEqual(missed, []);
+  assert.ok(cases.length >= 12);
+});
+
 test("arc_6 scan offsets index JavaScript strings and carry no value", async () => {
   const text = "\u0e23\u0e2b\u0e31\u0e2a \u{1F600} key AKIAARKGUARDFAKE0001 end";
   const out = await engine.scan(text, "strict");

@@ -11,6 +11,7 @@ import {
   engine,
   findingValues,
   realHandler,
+  sharedCases,
   webCases,
   plain,
 } from "./helpers.mjs";
@@ -38,6 +39,22 @@ test("brw_3 every changed website case comes back changed through the handler, a
     assert.notEqual(out.text, input, `nothing hidden in ${JSON.stringify(input)}`);
     assert.equal(out.text, (await engine.redact(input, "report")).text);
     assert.match(out.text, /\[\[ARKGUARD:[a-z0-9-]+:\d+\]\]/);
+  }
+});
+
+test("red_1 the browser extension hides what every shared case says, and leaves the rest alone", async () => {
+  const handle = realHandler();
+  for (const { name, text, gone, stays } of sharedCases) {
+    const scan = await handle(plain({ arkguard: 1, op: "scan", text }), LISTED_SENDER);
+    assert.equal(scan.ok, true, name);
+    if (gone.length === 0) {
+      assert.equal(scan.total, 0, name);
+      continue;
+    }
+    const out = await handle(plain({ arkguard: 1, op: "redact", text, rules: scan.kinds.map((kind) => kind.rule) }), LISTED_SENDER);
+    assert.equal(out.ok, true, `${name}: ${JSON.stringify(out)}`);
+    assert.deepEqual(gone.filter((part) => out.text.includes(part)), [], name);
+    assert.deepEqual(stays.filter((part) => !out.text.includes(part)), [], name);
   }
 });
 

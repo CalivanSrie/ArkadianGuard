@@ -9,7 +9,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-source)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-help-wanted)
-[![Release: 0.9.2-alpha.1](https://img.shields.io/badge/release-0.9.2--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1)
+[![Release: 0.9.3-alpha.1](https://img.shields.io/badge/release-0.9.3--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.3-alpha.1)
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
@@ -82,7 +82,7 @@ Both stores review every version before it goes out, so they can be behind this 
 
 ### Files
 
-The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) has the plugin as a file, its SHA-256 and how to check the signature.
+The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.3-alpha.1) has the plugin and the editor extension as files, their SHA-256 and how to check the signature.
 
 ## 🔄 Update, turn off or remove
 
@@ -125,7 +125,9 @@ RED — Stop: before use, read 1 changed file yourself and confirm it
   package.json — changed a package list: read the change yourself, then confirm the file
 ```
 
-**Getting a file back.** In an editor, open the Command Palette and choose **ArkadianGuard: Roll back to a snapshot**. For a file that Claude Code changed, open PowerShell in the folder of your project:
+**In the side bar**, the shield lists the findings of your open files and the snapshots of the folder. The light bulb on a finding replaces the value with a placeholder.
+
+**Getting a file back.** In an editor, choose a snapshot in the side bar and roll back to it, or open the Command Palette and choose **ArkadianGuard: Roll back to a snapshot**. For a file that Claude Code changed, open PowerShell in the folder of your project:
 
 ```powershell
 $arkguard = (Get-ChildItem "$env:USERPROFILE\.claude\plugins\cache\arkadianguard\arkguard\*\native\arkguard.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
@@ -141,7 +143,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 | Extension | Windows | macOS and Linux |
 |---|---|---|
-| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) | Not yet: needs the `arkguard` program |
+| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.3-alpha.1) | Not yet: needs the `arkguard` program |
 | 🧩 **VS Code and Antigravity IDE** | ✅ Pre-release out for [VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) and [Antigravity IDE](https://open-vsx.org/extension/arkadianguard/arkguard) | The scan of open files is built to work there. No package yet |
 | 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | ✅ Pre-release out for [Chrome](https://chromewebstore.google.com/detail/arkadianguard/hdgphekeeklilkbnomdfpaakgbanjefg) and [Edge](https://microsoftedge.microsoft.com/addons/detail/mphiopbmainiphcnilkaodhbhhfoamgi) · tried on the 8 sites in Chrome | Needs no program, so it can be installed. Not tried there yet |
 
@@ -173,9 +175,9 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 ## 📌 Status and roadmap
 
-Version `0.9.2-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
+Version `0.9.3-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
-1. 🔄 The same version everywhere: `0.9.2` in the Chrome and Edge stores too, once they have reviewed it
+1. 🔄 The same version everywhere: `0.9.3` in the Chrome and Edge stores too, once they have reviewed it
 2. The scan of open files in VS Code on macOS and Linux
 3. `/arkguard` commands for the Claude Code plugin
 4. 🔄 The full program on macOS and Linux, step by step
@@ -186,7 +188,7 @@ Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.c
 
 ## 🧱 Source
 
-[`arkguard/`](arkguard) holds the source of version `0.9.2-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
+[`arkguard/`](arkguard) holds the source of version `0.9.3-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
 
 ```powershell
 git clone https://github.com/CalivanSrie/ArkadianGuard

@@ -1,6 +1,6 @@
 # ArkadianGuard plugin for Claude Code
 
-Status: **Pre-release / Non-official** (`0.9.2-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
+Status: **Pre-release / Non-official** (`0.9.3-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
 
 It runs on your own computer and sends nothing to the developer. **It is an aid and does not catch everything. Check your text yourself before you send it; what you send, run or allow is your responsibility.** It comes as it is, without warranty (`legal/TERMS-OF-USE.md`).
 
@@ -42,7 +42,7 @@ Claude cannot do this for you: every tool call is blocked before you accept, and
 
 ## macOS and Linux
 
-Do not enable the plugin there. Its hooks start `native\arkguard.exe`, a Windows program, so on macOS and Linux the hook program cannot start at all and no tool call is checked by ArkadianGuard. Whether Claude Code then blocks the call (the hooks set `onFailure: block`) or lets it through is not confirmed: that needs one live run, which uses AI quota and waits for the owner's approval. A macOS or Linux build of `arkguard` would not help either: it refuses every command but `help` and `--version` (exit 77, PLAT-1), and `arkguard hook` turns that refusal into a block (exit 2) or a withheld result, never a pass.
+Do not enable the plugin there. Its hooks start `native\arkguard.exe`, a Windows program, so on macOS and Linux the hook program cannot start at all and Claude Code blocks every tool call (the hooks set `onFailure: block`; seen for Read, Write and Bash with Claude Code 2.1.302 and 2.1.358 on both systems on 2026-12-29 when the program is missing, may not be run, fails at once or crashes). A macOS or Linux build of `arkguard` would not help either: it refuses every command but `help` and `--version` (exit 77, PLAT-1), and `arkguard hook` turns that refusal into a block (exit 2) or a withheld result, never a pass.
 
 ## What the session folder decides
 
@@ -72,4 +72,4 @@ The plugin cannot refuse how Claude Code was started. Use `arkguard run claude` 
 
 ## Not confirmed yet
 
-Checked against the Claude Code documentation, not yet in a live run (needs the owner's approval to use AI quota): what Claude Code does when the hook program cannot start (macOS and Linux) · plugin hooks with `args`, `${CLAUDE_PROJECT_DIR}` and `onFailure` behave as `--settings` hooks · what `ask` does in `auto` mode · whether a project that turns the plugin off shows any warning · the `/arkguard:status`, `/arkguard:check` and `/arkguard:activity` commands (not built: their shell lines pass Claude Code's permission checks and their output goes to the model).
+Checked against the Claude Code documentation, not yet in a live run: what `ask` does in `auto` mode · whether a project that turns the plugin off shows any warning · the `/arkguard:status`, `/arkguard:check` and `/arkguard:activity` commands (not built: their shell lines pass Claude Code's permission checks and their output goes to the model).

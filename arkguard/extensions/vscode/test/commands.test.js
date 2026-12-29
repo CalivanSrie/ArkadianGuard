@@ -625,7 +625,18 @@ test("vsc_4 a rollback that left a file with a secret in it says so and how to f
   const s = rollbackSetup(t, preview, outcome, 73);
   await s.run("arkguard.rollback");
   assert.equal(s.control.calls.info.length, 0);
-  assert.match(s.control.calls.error[0].message, /could not finish the rollback\. Files that failed: 0\. Files not restored: 1\. A file that now holds a secret/);
+  assert.equal(s.control.calls.error.length, 0);
+  const shown = s.control.calls.warning.at(-1).message;
+  assert.match(shown, /rolled .* back to snapshot 0123456789abcdef, except for 1 file left as it is\. A file that now holds a secret is not overwritten/);
+  assert.ok(!/could not finish/.test(shown));
+});
+
+test("vsc_4 a rollback with a file that failed is still an error, also when others were left as they are", async (t) => {
+  const outcome = h.rollbackOutcome({ failures: [{ path: "src/a.js", detail: "locked" }] });
+  outcome.outcome.untouched = [HELD];
+  const s = rollbackSetup(t, h.rollbackPreview(), outcome, 73);
+  await s.run("arkguard.rollback");
+  assert.match(s.control.calls.error[0].message, /could not finish the rollback\. Files that failed: 1\. Files not restored: 1\./);
 });
 
 test("vsc_4 messages name the files a snapshot did not keep and the program's warnings", async (t) => {

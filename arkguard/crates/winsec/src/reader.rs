@@ -1382,10 +1382,10 @@ mod tests {
         BM_CLICK, FindWindowW, GUITHREADINFO, GetClientRect, GetDlgItem, GetGUIThreadInfo,
         GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
         GetWindowThreadProcessId, IsIconic, PW_RENDERFULLCONTENT, PostMessageW, PostThreadMessageW,
-        SB_BOTTOM, SB_PAGEDOWN, SC_CLOSE, SM_CYVIRTUALSCREEN, SW_MINIMIZE, SW_RESTORE, SWP_NOMOVE,
-        SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindowAsync, WA_ACTIVE, WA_CLICKACTIVE,
-        WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_GETFONT, WM_KEYDOWN, WM_KEYUP,
-        WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_VSCROLL,
+        SB_BOTTOM, SB_PAGEDOWN, SC_CLOSE, SM_CYMAXTRACK, SM_CYVIRTUALSCREEN, SW_MINIMIZE,
+        SW_RESTORE, SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, ShowWindowAsync,
+        WA_ACTIVE, WA_CLICKACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_GETFONT,
+        WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_VSCROLL,
     };
 
     const WAIT: Duration = Duration::from_secs(10);
@@ -2048,7 +2048,14 @@ mod tests {
             until("restoring", || (unsafe { IsIconic(w.window) }) == 0);
             w.settle();
             assert!(!w.enabled());
-            unsafe {
+            let limits = || unsafe {
+                (
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYMAXTRACK),
+                )
+            };
+            let before = limits();
+            let asked = unsafe {
                 SetWindowPos(
                     w.window,
                     std::ptr::null_mut(),
@@ -2059,17 +2066,19 @@ mod tests {
                     SWP_NOMOVE | SWP_NOZORDER,
                 )
             };
+            let why = std::io::Error::last_os_error();
+            assert_ne!(asked, 0, "Windows refused the new size: {why}");
             w.settle();
-            let (screen, minimized) = unsafe {
-                (
-                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
-                    IsIconic(w.window) != 0,
-                )
-            };
+            let mut outer: RECT = unsafe { std::mem::zeroed() };
+            let read = unsafe { GetWindowRect(w.window, &raw mut outer) };
+            let minimized = unsafe { IsIconic(w.window) } != 0;
             assert!(
                 w.client().1 > 600,
-                "the window did not grow: {:?} on a screen {screen} high, minimized {minimized}",
-                w.client()
+                "the window did not grow: inside {:?}, outside {} x {} (read {read}), minimized {minimized}, screen and largest height {before:?} before, {:?} after",
+                w.client(),
+                outer.right - outer.left,
+                outer.bottom - outer.top,
+                limits()
             );
             assert_eq!(w.ask(EM_GETFIRSTVISIBLELINE), 0, "nothing was scrolled");
             assert!(w.enabled(), "the whole text is on screen now");

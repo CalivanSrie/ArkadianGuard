@@ -1,4 +1,5 @@
 use crate::agent_claude::{self, AGENT, Answer, HookCall, MAX_HOOK_INPUT_BYTES, Plan};
+use crate::agent_fs::{UNCLEAR_END, canonicalize_long, has_unclear_end};
 use crate::agent_ops;
 use crate::agent_policy::{Canonical, Decision, Workspace, canonicalize};
 use crate::agent_vault::{AgentVault, FileReason, PruneReason, Quota, Taken};
@@ -758,6 +759,8 @@ pub fn stop_writes(wait: std::time::Duration) -> Option<std::sync::MutexGuard<'s
 
 const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
+const SAYS_A_COPY_WAS_TAKEN: &str = " Snapshot taken first.";
+
 enum Keep {
     Kept(Vec<VaultEvent>),
     Outside,
@@ -786,9 +789,12 @@ fn keep_before_write(
     let Ok(ws) = agent_ops::workspace(root) else {
         return unavailable("the workspace cannot be read".to_owned());
     };
-    let c = canonicalize(target, &ws);
+    let c = canonicalize_long(target, &ws);
     if c.is_url || c.ambiguous.is_some() {
         return not_kept("the path cannot be resolved".to_owned());
+    }
+    if cfg!(windows) && has_unclear_end(target) {
+        return not_kept(UNCLEAR_END.to_owned());
     }
     let Some(rel) = ws.relative(opened_by_a_tool(&c)) else {
         return Keep::Outside;
@@ -1507,7 +1513,7 @@ fn would_destroy_a_value(root: &WorkspaceRoot, target: &str, tokens: &[String]) 
     let Ok(ws) = agent_ops::workspace(root) else {
         return false;
     };
-    let place = canonicalize(target, &ws);
+    let place = canonicalize_long(target, &ws);
     if place.is_url || place.ambiguous.is_some() {
         return false;
     }
@@ -1898,23 +1904,33 @@ fn decide_with(
                     rule = "VAULT-NOT-KEPT".to_owned();
                     why = note.to_owned();
                 } else {
-                    why = format!("{why} · {note}");
+                    why = format!("{} · {note}", why.replace(SAYS_A_COPY_WAS_TAKEN, ""));
                 }
             }
             Keep::NotKept {
                 rule: why_rule,
                 why: reason,
             } => {
-                let note = format!(
-                    "ArkadianVault kept no copy ({reason}) — this change could not be undone"
-                );
                 if decision < Decision::RequireApproval {
                     decision = Decision::RequireApproval;
                     rule = why_rule.to_owned();
-                    why = note;
+                    why = String::new();
                 } else {
-                    why = format!("{why} · {note}");
+                    why = why.replace(SAYS_A_COPY_WAS_TAKEN, "");
                 }
+                let because = if why.contains(&reason) {
+                    String::new()
+                } else {
+                    format!(" ({reason})")
+                };
+                let note = format!(
+                    "ArkadianVault kept no copy{because} — this change could not be undone"
+                );
+                why = if why.is_empty() {
+                    note
+                } else {
+                    format!("{why} · {note}")
+                };
             }
         }
     }
@@ -2750,11 +2766,11 @@ fn cwd_is_root(cwd: &Option<String>, root: &WorkspaceRoot) -> Result<bool, OpErr
     let Some(cwd) = cwd else {
         return Ok(false);
     };
-    if cwd.contains('%') {
+    if cwd.contains('%') || (cfg!(windows) && has_unclear_end(cwd)) {
         return Ok(false);
     }
     let ws: Workspace = agent_ops::workspace(root)?;
-    let c = canonicalize(cwd, &ws);
+    let c = canonicalize_long(cwd, &ws);
     Ok(!c.is_url && c.ambiguous.is_none() && ws.is_root(&c.path))
 }
 
@@ -3644,6 +3660,268 @@ mod tests {
         assert!(kept[0].contains("a%20b.txt (sha256 "), "{kept:?}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn vlt_1_a_folder_called_by_its_short_name_is_the_same_folder() {
+        use crate::agent_approve::{Pick, plan};
+        use crate::agent_fs::tests::{junction, short_name};
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let (parent, name) = (ws.parent().unwrap(), ws.file_name().unwrap());
+        let short = parent.join(short_name(parent, &name.to_string_lossy()));
+        assert_ne!(short, ws);
+        let write = |place: &Path| {
+            let input = json!({"file_path": place, "content": "new"});
+            hook(env, root, &hook_json("Write", input, &short)).unwrap()
+        };
+        std::fs::write(ws.join("notes.txt"), "the old text\n").unwrap();
+        for (file, was) in [
+            ("notes.txt", "notes.txt (sha256 "),
+            ("new.txt", "did not exist yet"),
+        ] {
+            let v = write(&short.join(file));
+            assert_eq!(v.answer, Answer::Silent, "{file}: {v:?}");
+            assert_eq!(v.vault.len(), 1, "{file}: {v:?}");
+            assert!(v.vault[0].what.contains(was), "{file}: {v:?}");
+        }
+        assert_eq!(write(Path::new("notes.txt")).answer, Answer::Silent);
+        let npm = hook_json("Bash", json!({"command": "npm install"}), &short);
+        assert!(matches!(
+            hook(env, root, &npm).unwrap().answer,
+            Answer::Ask(_)
+        ));
+        let remembered = plan(env, root, &Pick::Listed(1)).unwrap();
+        assert_eq!(remembered.rule_line, "AUDIT cmd:npm install");
+        let value = ["ghp_ARKGUARDFAKE", "0123456789abcdefghijklmnop"].concat();
+        std::fs::write(ws.join("k.txt"), format!("token {value}\n")).unwrap();
+        let tokens = ["[[ARKGUARD:github-token:1]]".to_owned()];
+        let guarded = short.join("k.txt").to_string_lossy().into_owned();
+        assert!(would_destroy_a_value(root, &guarded, &tokens));
+
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        junction(&ws.join("a-long-link-name"), &ws.join("src"));
+        let link = short_name(&ws, "a-long-link-name");
+        let outside = tempfile::tempdir().unwrap();
+        junction(&outside.path().join("a-link-to-the-root"), &ws);
+        let to_root = short_name(outside.path(), "a-link-to-the-root");
+        for place in [
+            ws.join(&link).join("x.rs"),
+            short.join("NOPE~9").join("x.rs"),
+            short.join("notes.txt:stream"),
+        ] {
+            let v = write(&place);
+            assert!(
+                v.vault.is_empty() && v.answer != Answer::Silent,
+                "{}: {v:?}",
+                place.display()
+            );
+        }
+        for cwd in [outside.path().join(&to_root), short.join("src")] {
+            let v = hook(
+                env,
+                root,
+                &hook_json("Bash", json!({"command": "git status"}), &cwd),
+            )
+            .unwrap();
+            assert_eq!(
+                v.rule.as_deref(),
+                Some("ADAPTER-CWD-OUTSIDE"),
+                "{}",
+                cwd.display()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vlt_1_a_name_that_windows_would_shorten_never_keeps_a_copy_of_another_file() {
+        use crate::agent_fs::tests::short_name;
+        use std::os::windows::ffi::OsStringExt;
+        let exact = |place: PathBuf| PathBuf::from(format!("\\\\?\\{}", place.display()));
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        for (folder, text) in [("documents", "without a dot"), ("documents.", "with a dot")] {
+            let folder = exact(ws.join(folder));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("a.txt"), text).unwrap();
+        }
+        std::fs::write(ws.join("notes.txt"), "plain\n").unwrap();
+        std::fs::write(exact(ws.join("notes.txt ")), "with a space\n").unwrap();
+        let mut odd: Vec<u16> = vec![0xD800];
+        odd.extend("-odd-name".encode_utf16());
+        std::fs::create_dir(ws.join(std::ffi::OsString::from_wide(&odd))).unwrap();
+        let dotted = short_name(&ws, "documents.");
+        let odd = short_name(&ws, "-odd-name");
+        for place in [
+            ws.join(&dotted).join("a.txt"),
+            ws.join(&odd).join("d.txt"),
+            ws.join("documents.").join("a.txt"),
+            ws.join("documents ").join("a.txt"),
+            ws.join("notes.txt "),
+            ws.join("notes.txt."),
+            PathBuf::from(" notes.txt"),
+            PathBuf::from("notes.txt\u{a0}"),
+        ] {
+            let input = json!({"file_path": place, "content": "new"});
+            let v = hook(env, root, &hook_json("Write", input, &ws)).unwrap();
+            assert!(
+                v.vault.is_empty() && v.answer != Answer::Silent,
+                "{place:?}: {v:?}"
+            );
+        }
+        let plain = json!({"file_path": ws.join("documents").join("a.txt"), "content": "new"});
+        let v = hook(env, root, &hook_json("Write", plain, &ws)).unwrap();
+        assert_eq!((v.answer, v.vault.len()), (Answer::Silent, 1));
+
+        let (parent, name) = (ws.parent().unwrap(), ws.file_name().unwrap());
+        let name = format!("{}.", name.to_string_lossy());
+        std::fs::create_dir(exact(parent.join(&name))).unwrap();
+        let short = short_name(parent, &name);
+        let answers = [name.as_str(), &short].map(|folder| {
+            let run = json!({"command": "git status"});
+            hook(env, root, &hook_json("Bash", run, &parent.join(folder))).unwrap()
+        });
+        std::fs::remove_dir(exact(parent.join(&name))).unwrap();
+        for v in answers {
+            assert_eq!(v.rule.as_deref(), Some("ADAPTER-CWD-OUTSIDE"), "{v:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vlt_1_a_stream_ending_never_hides_which_file_is_written() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        std::fs::create_dir(ws.join("documents")).unwrap();
+        std::fs::write(ws.join("documents").join("a.txt"), "inside\n").unwrap();
+        std::fs::write(ws.join("notes.txt"), "plain\n").unwrap();
+        let write = |file: &str| {
+            let input = json!({"file_path": ws.join(file), "content": "new"});
+            hook(env, root, &hook_json("Write", input, &ws)).unwrap()
+        };
+        for file in [
+            "notes.txt.::$DATA",
+            "notes.txt ::$DATA",
+            "documents.::$INDEX_ALLOCATION\\a.txt",
+            "notes.txt:$abc",
+            "notes.txt:$DATA",
+            "notes.txt.:$DATA",
+        ] {
+            let v = write(file);
+            assert!(
+                v.vault.is_empty() && v.answer != Answer::Silent,
+                "{file}: {v:?}"
+            );
+            let input = json!({"file_path": ws.join(file)});
+            let v = hook(env, root, &hook_json("Read", input, &ws)).unwrap();
+            assert_ne!(v.answer, Answer::Silent, "{file}: {v:?}");
+        }
+        let v = write("notes.txt::$DATA");
+        assert_eq!((v.answer, v.vault.len()), (Answer::Silent, 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vlt_1_a_question_without_a_copy_does_not_say_that_one_was_taken() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        std::fs::create_dir(ws.join("documents")).unwrap();
+        std::fs::write(ws.join("documents").join("a.txt"), "inside\n").unwrap();
+        let input = json!({"file_path": ws.join("documents.").join("a.txt"), "content": "new"});
+        let v = hook(env, root, &hook_json("Write", input, &ws)).unwrap();
+        let Answer::Ask(why) = &v.answer else {
+            panic!("{v:?}")
+        };
+        assert!(!why.contains("Snapshot taken"), "{why}");
+        let rules = crate::agent_policy::RuleSet::builtin().unwrap();
+        let ws_of = agent_ops::workspace(root).unwrap();
+        let ordinary = crate::agent_policy::evaluate(rules, &ws_of, "write_file", "a.txt");
+        assert!(ordinary.reason.ends_with(SAYS_A_COPY_WAS_TAKEN));
+        assert_eq!(why.matches(UNCLEAR_END).count(), 1, "{why}");
+        assert!(
+            why.contains("ArkadianVault kept no copy — this change could not be undone"),
+            "{why}"
+        );
+        assert!(why.chars().count() < 330, "{} {why}", why.chars().count());
+    }
+
+    #[test]
+    fn cc_8_a_folder_with_a_dot_before_a_space_is_searched_without_a_question() {
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        for folder in ["01. Basics", "Dr. Who"] {
+            std::fs::create_dir(ws.join(folder)).unwrap();
+        }
+        let search = |tool: &str, input: serde_json::Value| {
+            hook(env, root, &hook_json(tool, input, &ws))
+                .unwrap()
+                .answer
+        };
+        for glob in [
+            "01. Basics/**/*.md",
+            "Dr. Who/*.md",
+            "docs/v1., v2/*.md",
+            "**/01. Basics/*.md",
+        ] {
+            assert_eq!(
+                search("Glob", json!({"pattern": glob})),
+                Answer::Silent,
+                "{glob}"
+            );
+            assert_eq!(
+                search("Grep", json!({"pattern": "x", "glob": glob})),
+                Answer::Silent,
+                "{glob}"
+            );
+        }
+        for glob in ["documents./*.md", "docs. /a.md", "Dr. Who./*.md"] {
+            assert_ne!(
+                search("Glob", json!({"pattern": glob})),
+                Answer::Silent,
+                "{glob}"
+            );
+        }
+    }
+
+    #[test]
+    fn cc_8_a_glob_with_spaces_is_judged_as_one_place_too() {
+        use crate::agent_fs::tests::junction;
+        let s = env_setup();
+        let (env, root) = (&s.env, &s.root);
+        let ws = root.path().to_path_buf();
+        init(env, root, ".", AGENT, None).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(ws.join("my docs")).unwrap();
+        std::fs::create_dir(ws.join("my docs").join("in")).unwrap();
+        junction(&ws.join("my docs").join("out"), outside.path());
+        let glob = |pattern: &str| {
+            let input = json!({"pattern": pattern});
+            hook(env, root, &hook_json("Glob", input, &ws))
+                .unwrap()
+                .answer
+        };
+        for pattern in [
+            format!("{} - Copy/*.md", ws.display()),
+            format!("{}. x/*.md", ws.display()),
+            "my docs/out/**".to_owned(),
+        ] {
+            assert_ne!(glob(&pattern), Answer::Silent, "{pattern}");
+        }
+        for pattern in ["my docs/in/**", "my docs/*.md", "**/my docs/*.{js, ts}"] {
+            assert_eq!(glob(pattern), Answer::Silent, "{pattern}");
+        }
+    }
+
     #[test]
     fn red_4_a_placeholder_is_not_written_over_a_value_in_a_file_with_percent_signs_in_its_name() {
         let s = env_setup();
@@ -3932,12 +4210,13 @@ mod tests {
             rule("arkguard log verify").as_deref(),
             Some("RULE-SELF-POLICY-APPROVAL")
         );
-        let out = tempfile::tempdir().unwrap();
+        let made = tempfile::tempdir().unwrap();
+        let out = real(made.path()).unwrap();
         let rules_dir = env.dirs.config.join("agent-rules");
         std::fs::create_dir_all(&rules_dir).unwrap();
         std::fs::write(
             rules_dir.join(format!("{}.txt", workspace_id(root))),
-            format!("ALLOW {}\\**\n", out.path().display()),
+            format!("ALLOW {}\\**\n", out.display()),
         )
         .unwrap();
         let w = hook(
@@ -3945,7 +4224,7 @@ mod tests {
             root,
             &hook_json(
                 "Write",
-                json!({"file_path": out.path().join("x.txt"), "content": "x"}),
+                json!({"file_path": out.join("x.txt"), "content": "x"}),
                 &ws,
             ),
         )

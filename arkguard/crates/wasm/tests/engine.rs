@@ -40,6 +40,33 @@ fn arc_6_redact_meets_the_website_cases_with_the_report_level() {
 }
 
 #[test]
+fn red_1_the_engine_meets_every_shared_case_at_every_level_it_names() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/redaction/shared_cases.json");
+    let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let words = |case: &Value, key: &str| -> Vec<String> {
+        serde_json::from_value(case[key].clone()).unwrap()
+    };
+    let mut missed = Vec::new();
+    for case in &cases {
+        let text = case["text"].as_str().unwrap();
+        let (gone, stays) = (words(case, "gone"), words(case, "stays"));
+        for level in words(case, "levels") {
+            let out = ask(json!({"op": "redact", "text": text, "level": level}));
+            let hidden = out["text"].as_str().unwrap();
+            let right = gone.iter().all(|part| !hidden.contains(part))
+                && stays.iter().all(|part| hidden.contains(part))
+                && (!gone.is_empty() || hidden == text);
+            if !right {
+                missed.push(format!("{} ({level})", case["name"]));
+            }
+        }
+    }
+    assert_eq!(missed, Vec::<String>::new());
+    assert!(cases.len() >= 12);
+}
+
+#[test]
 fn dat_1_the_wasm_engine_hides_a_labelled_number_whole_and_text_typed_on_a_placeholder() {
     for level in ["loose", "report"] {
         let out = ask(

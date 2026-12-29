@@ -7,7 +7,7 @@ import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as packer from "../pack.mjs";
-import { RELEASE_REPO } from "../file-lists.mjs";
+import { PUBLIC_NAMES, RELEASE_REPO } from "../file-lists.mjs";
 import { unzip } from "../unzip.mjs";
 import { zip } from "../zip.mjs";
 
@@ -45,7 +45,7 @@ async function fakeParts(name, extra = {}) {
 }
 
 async function writeRecord(parts, changes) {
-  await writeFile(path.join(parts, "PARTS.json"), JSON.stringify({ record: 1, version: "0.9.2-alpha.1", commit: COMMIT, ...changes }));
+  await writeFile(path.join(parts, "PARTS.json"), JSON.stringify({ record: 1, version: "0.9.3-alpha.1", commit: COMMIT, ...changes }));
 }
 
 async function packerInACopy(name) {
@@ -87,7 +87,7 @@ test("pkg_1 the three packages hold what each extension needs, with the licence 
   }
   assert.ok(vscode.has("[Content_Types].xml"));
   const described = vscode.get("extension.vsixmanifest").toString("utf8");
-  assert.match(described, /Id="arkguard" Version="0\.9\.2-alpha\.1" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
+  assert.match(described, /Id="arkguard" Version="0\.9\.3-alpha\.1" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
   assert.match(described, /PreRelease" Value="true"/);
   assert.ok(![...vscode.keys()].some((name) => name.startsWith("extension/test/")));
 
@@ -135,10 +135,15 @@ test("pkg_7 the editor package is laid out as the vsce tool lays it out, and eve
     "Microsoft.VisualStudio.Code.EnabledApiProposals": "",
     "Microsoft.VisualStudio.Code.PreRelease": "true",
     "Microsoft.VisualStudio.Code.ExecutesCode": "true",
+    "Microsoft.VisualStudio.Services.Links.Source": "https://github.com/CalivanSrie/ArkadianGuard.git",
+    "Microsoft.VisualStudio.Services.Links.Getstarted": "https://github.com/CalivanSrie/ArkadianGuard.git",
+    "Microsoft.VisualStudio.Services.Links.GitHub": "https://github.com/CalivanSrie/ArkadianGuard.git",
+    "Microsoft.VisualStudio.Services.Links.Support": "https://github.com/CalivanSrie/ArkadianGuard/issues",
+    "Microsoft.VisualStudio.Services.Links.Learn": "https://arkadianguard.com",
     "Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown": "true",
     "Microsoft.VisualStudio.Services.Content.Pricing": "Free",
   });
-  for (const field of ["extensionDependencies", "extensionPack", "extensionKind", "enabledApiProposals", "browser", "pricing", "markdown", "qna", "repository", "bugs", "homepage", "sponsor", "galleryBanner", "badges"]) {
+  for (const field of ["extensionDependencies", "extensionPack", "extensionKind", "enabledApiProposals", "browser", "pricing", "markdown", "qna", "sponsor", "galleryBanner", "badges"]) {
     assert.equal(code[field], undefined, `${field} has to be written into extension.vsixmanifest too`);
   }
   assert.equal(code.contributes.localizations, undefined);
@@ -146,6 +151,7 @@ test("pkg_7 the editor package is laid out as the vsce tool lays it out, and eve
   assert.deepEqual(assets, {
     "Microsoft.VisualStudio.Code.Manifest": "extension/package.json",
     "Microsoft.VisualStudio.Services.Content.Details": "extension/README.md",
+    "Microsoft.VisualStudio.Services.Content.Changelog": "extension/CHANGELOG.md",
     "Microsoft.VisualStudio.Services.Content.License": "extension/LICENSE.txt",
     "Microsoft.VisualStudio.Services.Icons.Default": `extension/${code.icon}`,
   });
@@ -157,7 +163,7 @@ test("pkg_7 the editor package is laid out as the vsce tool lays it out, and eve
   assert.deepEqual(files.get(license), await readFile(path.join(REPO_ROOT, "LICENSE")));
   const types = files.get("[Content_Types].xml").toString("utf8");
   assert.ok(!types.includes("Override"));
-  const typed = new Set([...types.matchAll(/<Default Extension="(\.[a-z]+)" ContentType="[a-z]+\/[a-z-]+"\/>/g)].map(([, extension]) => extension));
+  const typed = new Set([...types.matchAll(/<Default Extension="(\.[a-z]+)" ContentType="[a-z]+\/[a-z+-]+"\/>/g)].map(([, extension]) => extension));
   const used = new Set([...files.keys()].filter((name) => name !== "[Content_Types].xml").map((name) => path.posix.extname(name)).filter((extension) => extension !== ""));
   assert.deepEqual([...typed].sort(), [...used].sort());
 });
@@ -387,6 +393,21 @@ test("pkg_3 only the whole name of the release page is let through, the computer
   await assert.rejects(pack({ parts, computer: account, out: path.join(root, "stray-name-out") }), /arkguard\.exe.*names a folder of a user/);
 });
 
+test("pkg_3 the two public addresses in the manifest are let through whole, and nothing that only starts like them", async () => {
+  const { localData, patternsOfThisComputer } = await import("../local-paths.mjs");
+  const [account] = RELEASE_REPO.split("/");
+  const patterns = patternsOfThisComputer(REPO_ROOT, { computer: account, known: PUBLIC_NAMES });
+  const stopped = (text) => localData(Buffer.from(text), patterns) !== null;
+  assert.deepEqual(PUBLIC_NAMES, [RELEASE_REPO, `https://github.com/${RELEASE_REPO}.git`, `https://github.com/${RELEASE_REPO}/issues`]);
+  for (const name of PUBLIC_NAMES) {
+    assert.ok(!stopped(`{ "url": "${name}" }`) && !stopped(`<Property Value="${name}"/>`), name);
+    for (const stray of [`${name}/x`, `${name}2`, `-${name}`, `${name}#${account}`, `${name} on ${account}`, name.toLowerCase(), name.replace("https:", "file:")]) {
+      assert.equal(stopped(`"${stray}"`), stray !== name, stray);
+    }
+  }
+  assert.ok(stopped(`"https://github.com/${RELEASE_REPO}"`) && stopped(`"https://github.com/${account}"`));
+});
+
 test("pkg_3_a_user_folder_that_starts_with_punctuation_or_percent_encoding_is_found", async () => {
   const { localData } = await import("../local-paths.mjs");
   const spellings = [
@@ -437,7 +458,7 @@ test("pkg_6 parts are packed only when their record says which commit they come 
     "lost-file": /rust-std-COPYRIGHT-library\.html was not found/,
     "other-commit": /built from commit 0123456789abcdef.* but the source is at ffff/,
     uncommitted: /not committed.*\n.*cli\.js/,
-    "other-version": /version 0\.8\.0-dev, but the extensions are 0\.9\.2-alpha\.1/,
+    "other-version": /version 0\.8\.0-dev, but the extensions are 0\.9\.3-alpha\.1/,
   };
   assert.deepEqual(Object.keys(wanted).filter((name) => reasons[name] === null), []);
   for (const [name, pattern] of Object.entries(wanted)) {

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import path from "node:path";
 import { RELEASE_REPO } from "../file-lists.mjs";
 import { REPO_ROOT, vscodeFiles } from "../pack.mjs";
-import { VSCE_FOLDER, checkStorePackage, packStore, storeVersion } from "../store.mjs";
+import { VSCE_FOLDER, checkChangelog, checkStorePackage, packStore, storeVersion } from "../store.mjs";
 import { unzip } from "../unzip.mjs";
 import { zip } from "../zip.mjs";
 
@@ -55,9 +55,9 @@ function likeVsce(change = (files) => files) {
   return async (stage, out, target) => {
     const expected = target === "win32-x64" ? whole : scanOnly;
     const plainManifest = expected.find((file) => file.name === "extension.vsixmanifest").bytes.toString("utf8");
-    const renamed = { LICENSE: "LICENSE.txt", "README.md": "readme.md" };
+    const renamed = { LICENSE: "LICENSE.txt", "README.md": "readme.md", "CHANGELOG.md": "changelog.md" };
     const files = (await filesUnder(stage)).map((file) => ({ name: `extension/${renamed[file.name] ?? file.name}`, bytes: file.bytes }));
-    const manifest = plainManifest.replace("extension/README.md", "extension/readme.md").replaceAll("&#39;", "&apos;");
+    const manifest = plainManifest.replace("extension/README.md", "extension/readme.md").replace("extension/CHANGELOG.md", "extension/changelog.md").replaceAll("&#39;", "&apos;");
     files.push({ name: "extension.vsixmanifest", bytes: Buffer.from(manifest) }, { name: "[Content_Types].xml", bytes: expected.find((file) => file.name === "[Content_Types].xml").bytes });
     await writeFile(out, zip(change(files)));
   };
@@ -65,7 +65,10 @@ function likeVsce(change = (files) => files) {
 
 test("pkg_8 only a version with a label other than -dev, below 1.0.0, gets a store number", () => {
   assert.equal(storeVersion("0.9.0-alpha.1"), "0.9.0");
-  assert.equal(storeVersion("0.10.3-rc.2"), "0.10.3");
+  assert.equal(storeVersion("0.11.3-rc.2"), "0.11.3");
+  for (const version of ["0.8.0-alpha.1", "0.10.3-rc.2"]) {
+    assert.throws(() => storeVersion(version), /cannot go to a store as a pre-release: .* odd one/, version);
+  }
   for (const version of ["0.9.0-dev", "0.9.0", "1.0.0-preview.1", "1.0.0", "0.9.0-nightly.1", "0.9-preview.1", "0.9.0-alpha.1+x", ""]) {
     assert.throws(() => storeVersion(version), /cannot go to a store/, version);
   }
@@ -74,13 +77,13 @@ test("pkg_8 only a version with a label other than -dev, below 1.0.0, gets a sto
 test("pkg_8 the store folder holds the editor package, the plugin and a catalog that names the plugin by its hash", async () => {
   const out = path.join(root, "store-out");
   const { packages, store } = await packStore({ parts: await fakeParts("whole"), out, source, run: likeVsce() });
-  assert.equal(store, "0.9.2");
+  assert.equal(store, "0.9.3");
   assert.deepEqual((await readdir(out)).sort(), [packages[0].file, packages[3].file, "SHA256SUMS.txt", "github-release", "marketplace.json"].sort());
   const [editor, plugin, catalog] = await Promise.all(packages.map((item) => readFile(path.join(out, item.file))));
   const files = unzip(editor);
-  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.2");
+  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.3");
   const described = files.get("extension.vsixmanifest").toString("utf8");
-  assert.match(described, /Version="0\.9\.2" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
+  assert.match(described, /Version="0\.9\.3" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
   assert.match(described, /PreRelease" Value="true"/);
   assert.match(described, /<GalleryFlags>Public Preview</);
   assert.equal(JSON.parse(unzip(plugin).get("arkguard/.claude-plugin/plugin.json")).version, VERSION);
@@ -92,7 +95,11 @@ test("pkg_8 the store folder holds the editor package, the plugin and a catalog 
     url: `https://github.com/CalivanSrie/ArkadianGuard/releases/download/v${VERSION}/${path.posix.basename(packages[1].file)}`,
     sha256: sha256(plugin),
   });
-  assert.equal(await readFile(path.join(out, "github-release", "SHA256SUMS"), "utf8"), `${sha256(plugin)}  ${path.posix.basename(packages[1].file)}\n`);
+  assert.equal(
+    await readFile(path.join(out, "github-release", "SHA256SUMS"), "utf8"),
+    `${sha256(plugin)}  ${path.posix.basename(packages[1].file)}\n${sha256(editor)}  ${packages[0].file}\n`,
+  );
+  assert.ok((await readFile(path.join(out, "github-release", packages[0].file))).equals(editor));
   for (const line of (await readFile(path.join(out, "SHA256SUMS.txt"), "utf8")).trim().split("\n")) {
     const [hash, name] = line.split("  ");
     assert.equal(sha256(await readFile(path.join(out, name))), hash);
@@ -114,7 +121,7 @@ test("pkg_9 the store folder also holds the scan-only editor package, with no pr
   assert.deepEqual(asked, ["win32-x64", null]);
   assert.equal(packages[3].file, `arkadianguard-vscode-${VERSION}-scan-only-store.vsix`);
   const files = unzip(packages[3].bytes);
-  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.2");
+  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.3");
   assert.doesNotMatch(files.get("extension.vsixmanifest").toString("utf8"), /TargetPlatform/);
   assert.equal([...files.keys()].some((name) => name.endsWith(".exe") || name.includes("/program/")), false);
   assert.ok(unzip(packages[0].bytes).has("extension/native/arkguard.exe"));
@@ -138,7 +145,7 @@ test("pkg_8 a package that vsce changed, or that describes the extension in anot
     "an extra file": [(files) => [...files, { name: "extension/extra.js", bytes: "x" }], /not on its list.*extra\.js/],
     "a lost file": [(files) => files.filter((file) => file.name !== "extension/src/cli.js"), /lack files.*cli\.js/],
     "a changed source": [edit("extension/src/cli.js", '"use strict"', '"use  strict"'), /cli\.js.*was changed by vsce/],
-    "another version": [edit("extension.vsixmanifest", 'Version="0.9.2"', 'Version="0.9.3"'), /does not describe the extension as expected/],
+    "another version": [edit("extension.vsixmanifest", 'Version="0.9.3"', 'Version="0.9.4"'), /does not describe the extension as expected/],
     "no pre-release mark": [edit("extension.vsixmanifest", /<Property Id="[^"]*PreRelease"[^>]*>/, ""), /does not describe the extension as expected/],
     "another target": [edit("extension.vsixmanifest", "win32-x64", "linux-x64"), /does not describe the extension as expected/],
     "the mark only in a comment": [edit("extension.vsixmanifest", /(<Property Id="[^"]*PreRelease"[^>]*>)/, "<!--$1-->"), /does not describe the extension as expected/],
@@ -160,7 +167,7 @@ test("pkg_8 a computer named like the GitHub account makes the store files, and 
   const [account] = RELEASE_REPO.split("/");
   const parts = await fakeParts("same-name");
   const out = path.join(root, "same-name-out");
-  assert.equal((await packStore({ parts, out, source, computer: account, run: likeVsce() })).packages.length, 4);
+  assert.equal((await packStore({ parts, out, source, computer: account, run: likeVsce() })).packages.length, 5);
   const program = Buffer.from(`MZ built on ${account}`);
   const files = { ...JSON.parse(await readFile(path.join(parts, "PARTS.json"), "utf8")).files, "arkguard.exe": sha256(program) };
   await writeFile(path.join(parts, "arkguard.exe"), program);
@@ -188,12 +195,20 @@ test("pkg_8 a failed run leaves no store files of an earlier run, and a folder w
   await packStore({ parts, out, source, run: likeVsce() });
   await writeFile(path.join(out, "github-release", "SHA256SUMS.sig"), "signature");
   await assert.rejects(packStore({ parts, out, source, run: likeVsce() }), /holds other files \(SHA256SUMS\.sig\)/);
-  assert.equal((await readdir(path.join(out, "github-release"))).length, 3);
+  assert.equal((await readdir(path.join(out, "github-release"))).length, 4);
   assert.equal((await readdir(out)).length, 5);
   await rm(path.join(out, "github-release", "SHA256SUMS.sig"));
   await writeFile(path.join(out, "mine.txt"), "x");
   await assert.rejects(packStore({ parts, out, source, run: likeVsce() }), /holds other files \(mine\.txt\)/);
   assert.equal((await readdir(out)).length, 6);
+});
+
+test("pkg_8 the store page says what is new in this very version", async () => {
+  const text = await readFile(path.join(REPO_ROOT, "extensions", "vscode", "CHANGELOG.md"), "utf8");
+  checkChangelog(text, VERSION);
+  assert.throws(() => checkChangelog(text, "0.9.99-alpha.1"), new RegExp(`is ${VERSION.replaceAll(".", "\\.")}, not 0\\.9\\.99-alpha\\.1`));
+  assert.throws(() => checkChangelog(`# Changelog\n\n## Next\n\n${text}`, VERSION), /is Next, not/);
+  assert.throws(() => checkChangelog("# Changelog\n", VERSION), /is missing, not/);
 });
 
 test("pkg_8 a damaged package is refused, not read in part", async () => {

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "../browser/scripts/build.mjs";
-import { BUILD_MARKER, KNOWN_EXAMPLES, LEGAL, PACKAGE_FILES, PARTS_RECORD, RELEASE_REPO, checkFileList } from "./file-lists.mjs";
+import { BUILD_MARKER, KNOWN_EXAMPLES, LEGAL, PACKAGE_FILES, PARTS_RECORD, PUBLIC_NAMES, checkFileList } from "./file-lists.mjs";
 import { localData, patternsOfThisComputer } from "./local-paths.mjs";
 import { zip } from "./zip.mjs";
 
@@ -104,7 +104,7 @@ function notices(parts, folders) {
 }
 
 export function checkNoLocalData(name, files, computer) {
-  const patterns = patternsOfThisComputer(REPO_ROOT, { computer, known: RELEASE_REPO });
+  const patterns = patternsOfThisComputer(REPO_ROOT, { computer, known: PUBLIC_NAMES });
   for (const file of files) {
     const base = file.name.split("/").pop();
     if (localData(file.bytes, patterns, KNOWN_EXAMPLES[base]) !== null) {
@@ -162,6 +162,11 @@ function vsixManifest(manifest, target) {
       <Property Id="Microsoft.VisualStudio.Code.EnabledApiProposals" Value=""/>
       <Property Id="Microsoft.VisualStudio.Code.PreRelease" Value="true"/>
       <Property Id="Microsoft.VisualStudio.Code.ExecutesCode" Value="true"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="${xml(manifest.repository.url)}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Getstarted" Value="${xml(manifest.repository.url)}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.GitHub" Value="${xml(manifest.repository.url)}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Support" Value="${xml(manifest.bugs.url)}"/>
+      <Property Id="Microsoft.VisualStudio.Services.Links.Learn" Value="${xml(manifest.homepage)}"/>
       <Property Id="Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown" Value="true"/>
       <Property Id="Microsoft.VisualStudio.Services.Content.Pricing" Value="Free"/>
     </Properties>
@@ -175,6 +180,7 @@ function vsixManifest(manifest, target) {
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/${xml(manifest.icon)}" Addressable="true"/>
   </Assets>
@@ -189,6 +195,7 @@ const CONTENT_TYPES = Object.freeze({
   ".md": "text/markdown",
   ".mjs": "application/javascript",
   ".png": "image/png",
+  ".svg": "image/svg+xml",
   ".txt": "text/plain",
   ".vsixmanifest": "text/xml",
   ".wasm": "application/wasm",

@@ -28,8 +28,8 @@ async function filesUnder(folder) {
 function checkPreRelease(manifest) {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "ArkadianGuard");
-  assert.equal(manifest.version, "0.9.2");
-  assert.equal(manifest.version_name, "0.9.2-alpha.1");
+  assert.equal(manifest.version, "0.9.3");
+  assert.equal(manifest.version_name, "0.9.3-alpha.1");
   assert.match(manifest.version_name, /-(dev|internal|preview|alpha|beta|rc)/);
   assert.ok(Number(manifest.minimum_chrome_version) >= 111);
   assert.equal(manifest.author, undefined);

@@ -363,6 +363,7 @@ module.exports = {
   CONFIRM_FILES,
   verdictText,
   bytes,
+  when,
   snapshotItems,
   snapshotPlanLines,
   snapshotPlanDetail,

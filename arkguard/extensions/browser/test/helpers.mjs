@@ -27,6 +27,7 @@ export const LISTED_SENDER = Object.freeze({
 export const wasmBytes = await readFile(WASM_PATH);
 export const engine = await loadEngine(wasmBytes);
 export const webCases = JSON.parse(await readFile(path.join(REPO_ROOT, "fixtures", "redaction", "web_cases.json"), "utf8"));
+export const sharedCases = JSON.parse(await readFile(path.join(REPO_ROOT, "fixtures", "redaction", "shared_cases.json"), "utf8"));
 
 export function realHandler(overrides = {}) {
   return createHandler({

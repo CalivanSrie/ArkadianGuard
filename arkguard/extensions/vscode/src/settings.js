@@ -16,6 +16,7 @@ const TERMS_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 const SCAN_DEBOUNCE_MS = 400;
+const SCAN_MAX_WAIT_MS = 2_000;
 const SCAN_LEVEL = "strict";
 const DATA_LEVEL = "data";
 const DATA_EXTENSIONS = new Set([
@@ -106,6 +107,7 @@ module.exports = {
   MAX_OUTPUT_BYTES,
   MAX_STDERR_BYTES,
   SCAN_DEBOUNCE_MS,
+  SCAN_MAX_WAIT_MS,
   SCAN_LEVEL,
   DATA_LEVEL,
   DATA_EXTENSIONS,

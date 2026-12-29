@@ -584,34 +584,57 @@ fn glob_base(pattern: &str) -> &str {
     &pattern[..end]
 }
 
-fn search_targets(base: &str, globs: &[Option<&str>]) -> Vec<String> {
-    let mut out = vec![base.to_owned()];
-    let parts: Vec<&str> = globs
-        .iter()
-        .flatten()
-        .flat_map(|g| g.split(char::is_whitespace))
-        .flat_map(|g| g.split(','))
-        .filter(|g| !g.is_empty())
-        .collect();
-    for glob in &parts {
-        let prefix = glob_base(glob);
-        if prefix.is_empty() {
-            continue;
-        }
-        let b = prefix.as_bytes();
-        let absolute = prefix.starts_with(['/', '\\', '~'])
-            || (b.len() >= 3
-                && b[0].is_ascii_alphabetic()
-                && b[1] == b':'
-                && matches!(b[2], b'/' | b'\\'));
-        out.push(if absolute {
-            prefix.to_owned()
+fn glob_parts(glob: &str) -> Vec<&str> {
+    let cuts = |c: char| c.is_whitespace() || c == ',';
+    let mut parts = Vec::new();
+    let mut rest = glob.trim_start_matches(cuts);
+    while !rest.is_empty() {
+        let (part, after) = rest.split_at(rest.find(cuts).unwrap_or(rest.len()));
+        rest = after.trim_start_matches(cuts);
+        let name = part.rsplit(['/', '\\']).next().unwrap_or(part);
+        let only_dots = name.trim_end_matches('.').is_empty();
+        let name_goes_on = !rest.is_empty() && !rest.starts_with(['/', '\\']);
+        parts.push(if name_goes_on && !only_dots {
+            part.trim_end_matches('.')
         } else {
-            format!("{base}/{prefix}")
+            part
         });
+    }
+    parts
+}
+
+fn search_place(base: &str, glob: &str) -> Option<String> {
+    let prefix = glob_base(glob);
+    if prefix.is_empty() {
+        return None;
+    }
+    let b = prefix.as_bytes();
+    let absolute = prefix.starts_with(['/', '\\', '~'])
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'));
+    Some(if absolute {
+        prefix.to_owned()
+    } else {
+        format!("{base}/{prefix}")
+    })
+}
+
+fn search_targets(base: &str, globs: &[Option<&str>], spaces_are_letters: bool) -> Vec<String> {
+    let mut out = vec![base.to_owned()];
+    for glob in globs.iter().flatten() {
+        let parts = glob_parts(glob);
+        let was_cut = parts != [*glob];
+        out.extend(parts.iter().filter_map(|part| search_place(base, part)));
+        if spaces_are_letters && was_cut {
+            out.extend(search_place(base, glob));
+        }
     }
     out
 }
+
+const MAX_SEARCH_PLACES: usize = 256;
 
 fn plan(tool: &str, input: &Value) -> Plan {
     let need = |field: &str| -> Result<String, Plan> {
@@ -729,8 +752,14 @@ fn plan(tool: &str, input: &Value) -> Plan {
                     "the search pattern looks for a secret value ({prefix}…) — matches could reveal it piece by piece"
                 ));
             }
+            let targets = search_targets(base, &globs, tool == "Glob");
+            if targets.len() > MAX_SEARCH_PLACES {
+                return Plan::Ask(format!(
+                    "the {tool} pattern names more than {MAX_SEARCH_PLACES} places — too many to check"
+                ));
+            }
             Plan::Check(
-                search_targets(base, &globs)
+                targets
                     .into_iter()
                     .map(|t| (action.to_owned(), t))
                     .collect(),
@@ -856,6 +885,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn red_1_what_claude_code_gets_back_meets_every_shared_case() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            levels: Vec<Tier>,
+            gone: Vec<String>,
+            stays: Vec<String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../fixtures/redaction/shared_cases.json"
+        ))
+        .unwrap();
+        assert!(cases.len() >= 12);
+        let rules = crate::secrets::SecretRules::builtin().unwrap();
+        for case in &cases {
+            for level in &case.levels {
+                let scanner = Scanner {
+                    rules,
+                    level: *level,
+                    off: std::collections::HashSet::new(),
+                };
+                let done = redact_output(&json!({"stdout": case.text}), &scanner);
+                let place = format!("{} ({level:?})", case.name);
+                assert_eq!(done.is_none(), case.gone.is_empty(), "{place}");
+                if let Some((out, _)) = done {
+                    let shown = out["stdout"].as_str().unwrap();
+                    assert!(!case.gone.iter().any(|p| shown.contains(p)), "{place}");
+                    assert!(case.stays.iter().all(|p| shown.contains(p)), "{place}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cc_10_the_grep_filter_finds_long_names_and_has_one_budget() {
         let secret = |p: &str| p.ends_with("secrets.yml");
         let long = format!("{}a/secrets.yml:1:db: hunter2pass", "a-".repeat(70));
@@ -974,6 +1038,62 @@ mod tests {
             assert!(
                 matches!(call(tool, input.clone()), Plan::Check(_)),
                 "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn cc_8_a_dot_before_a_space_inside_a_glob_is_not_the_end_of_a_name() {
+        for (pattern, places) in [
+            (
+                "01. Basics/**/*.md",
+                &[".", "./01", "./Basics", "./01. Basics"][..],
+            ),
+            (
+                "docs/v1., v2/*.md",
+                &[".", "./docs/v1", "./v2", "./docs/v1., v2"],
+            ),
+            ("documents./*.md", &[".", "./documents."]),
+            ("docs. /a/*.md", &[".", "./docs.", "/a", "./docs. /a"]),
+            ("docs/v1. ", &[".", "./docs/v1.", "./docs/v1. "]),
+            ("a/.. b/*.md", &[".", "./a/..", "./b", "./a/.. b"]),
+            ("a/... b/*.md", &[".", "./a/...", "./b", "./a/... b"]),
+        ] {
+            let Plan::Check(pairs) = call("Glob", json!({"pattern": pattern})) else {
+                panic!("{pattern}");
+            };
+            let seen: Vec<&str> = pairs.iter().map(|(_, target)| target.as_str()).collect();
+            assert_eq!(seen, places, "{pattern}");
+        }
+        assert_eq!(
+            call(
+                "Grep",
+                json!({"pattern": "x", "glob": "docs/a.md, lib/*.rs"})
+            ),
+            check(&[("grep", "."), ("grep", "./docs/a.md"), ("grep", "./lib")])
+        );
+    }
+
+    #[test]
+    fn cc_8_a_search_that_names_too_many_places_asks_at_once() {
+        for tool in ["Glob", "Grep"] {
+            let search = |glob: String| {
+                call(
+                    tool,
+                    json!({"pattern": glob.clone(), "glob": glob, "path": "."}),
+                )
+            };
+            assert!(
+                matches!(search("a. ".repeat(20_000)), Plan::Ask(_)),
+                "{tool}"
+            );
+            let kinds = (0..120).map(|i| format!("e{i}")).collect::<Vec<_>>();
+            let one_of_many = search(format!("**/*.{{{}}}", kinds.join(",")));
+            assert!(matches!(one_of_many, Plan::Check(_)), "{tool}");
+            let kinds = (0..200).map(|i| format!("*.e{i}")).collect::<Vec<_>>();
+            assert_eq!(
+                search(kinds.join(",")),
+                check(&[(if tool == "Grep" { "grep" } else { "list_dir" }, ".")])
             );
         }
     }

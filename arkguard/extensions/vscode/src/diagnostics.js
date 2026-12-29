@@ -1,9 +1,10 @@
 "use strict";
 
-const { ENGINE_MAX_INPUT_BYTES, ENGINE_REQUEST_MARGIN_BYTES, SCAN_DEBOUNCE_MS, scanLevelFor } = require("./settings");
+const { ENGINE_MAX_INPUT_BYTES, ENGINE_REQUEST_MARGIN_BYTES, SCAN_DEBOUNCE_MS, SCAN_MAX_WAIT_MS, scanLevelFor } = require("./settings");
 
 const SOURCE = "ArkadianGuard";
-const SCANNED_SCHEMES = new Set(["file", "untitled", "vscode-notebook-cell"]);
+const NOTEBOOK_CELL = "vscode-notebook-cell";
+const SCANNED_SCHEMES = new Set(["file", "untitled", NOTEBOOK_CELL]);
 const TOO_LARGE = "ArkadianGuard did not check this text: the file is too large for the editor scan";
 const RULE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const KINDS = new Set(["secret", "pii", "environment"]);
@@ -103,6 +104,22 @@ function fromCheckText(vscode, doc, answer) {
   });
 }
 
+const KIND_OF = /^\S+ \(([a-z-]+)\)$/;
+
+function findingOf(diagnostic) {
+  const kind = typeof diagnostic.code === "string" ? KIND_OF.exec(diagnostic.message)?.[1] : undefined;
+  return kind === undefined ? undefined : { rule: diagnostic.code, kind, range: diagnostic.range, severity: diagnostic.severity };
+}
+
+function exactRanges(doc, length, scan) {
+  if (!Array.isArray(scan.findings)) {
+    return [];
+  }
+  return scan.findings
+    .filter((f) => offsetOk(f.start, length) && offsetOk(f.end, length) && f.start < f.end)
+    .map((f) => ({ rule: safeRuleId(f.rule_id), start: doc.positionAt(f.start), end: doc.positionAt(f.end) }));
+}
+
 function tooLargeForEngine(text) {
   const limit = ENGINE_MAX_INPUT_BYTES - ENGINE_REQUEST_MARGIN_BYTES;
   if (text.length > limit) {
@@ -112,13 +129,18 @@ function tooLargeForEngine(text) {
 }
 
 class DocumentScanner {
-  constructor({ vscode, engine, collection, debounceMs = SCAN_DEBOUNCE_MS, onEngineFailure, onEngineOk }) {
+  constructor({ vscode, engine, collection, debounceMs = SCAN_DEBOUNCE_MS, maxWaitMs = SCAN_MAX_WAIT_MS, onEngineFailure, onEngineOk, onResults = () => {} }) {
     this.vscode = vscode;
     this.engine = engine;
     this.collection = collection;
     this.debounceMs = debounceMs;
+    this.maxWaitMs = maxWaitMs;
+    this.waiting = new Map();
+    this.current = new Map();
     this.onEngineFailure = onEngineFailure;
     this.onEngineOk = onEngineOk;
+    this.onResults = onResults;
+    this.results = new Map();
     this.timers = new Map();
     this.pending = new Set();
     this.closed = new Set();
@@ -130,20 +152,50 @@ class DocumentScanner {
     return SCANNED_SCHEMES.has(doc.uri.scheme);
   }
 
+  publish(doc, version, diagnostics, exact = []) {
+    this.collection.set(doc.uri, diagnostics);
+    this.results.set(doc.uri.toString(), {
+      doc,
+      uri: doc.uri,
+      version,
+      exact,
+      findings: diagnostics.map(findingOf).filter((f) => f !== undefined),
+      notChecked: diagnostics.filter((d) => findingOf(d) === undefined).map((d) => d.message),
+    });
+    this.onResults();
+  }
+
   schedule(doc) {
     if (!this.scannable(doc)) {
       return;
     }
     const key = doc.uri.toString();
     this.closed.delete(key);
+    this.current.set(key, doc);
     clearTimeout(this.timers.get(key));
+    const now = Date.now();
+    const since = this.waiting.get(key) ?? now;
+    this.waiting.set(key, since);
     this.timers.set(
       key,
-      setTimeout(() => {
-        this.timers.delete(key);
-        this.track(this.request(doc));
-      }, this.debounceMs),
+      setTimeout(
+        () => {
+          this.timers.delete(key);
+          this.waiting.delete(key);
+          this.track(this.request(doc));
+        },
+        Math.max(0, Math.min(this.debounceMs, since + this.maxWaitMs - now)),
+      ),
     );
+  }
+
+  stateOf(doc) {
+    if (!this.scannable(doc)) {
+      return { state: "never" };
+    }
+    const found = this.results.get(doc.uri.toString());
+    const result = found && found.doc === doc ? found : undefined;
+    return result && result.version === doc.version ? { state: "done", result } : { state: "waiting", result };
   }
 
   track(promise) {
@@ -182,16 +234,17 @@ class DocumentScanner {
   async scanNow(doc) {
     const key = doc.uri.toString();
     const version = doc.version;
-    const stale = () => this.closed.has(key) || doc.version !== version;
+    const stale = () => this.closed.has(key) || this.current.get(key) !== doc || doc.version !== version;
     if (stale()) {
       return;
     }
     const text = doc.getText();
     if (tooLargeForEngine(text)) {
-      this.collection.set(doc.uri, [make(this.vscode, topOfFile(this.vscode), TOO_LARGE, this.vscode.DiagnosticSeverity.Warning)]);
+      this.publish(doc, version, [make(this.vscode, topOfFile(this.vscode), TOO_LARGE, this.vscode.DiagnosticSeverity.Warning)]);
       return;
     }
     let diagnostics;
+    let exact = [];
     try {
       const scan = await this.engine.scan(text, scanLevelFor({ scheme: doc.uri.scheme, name: doc.uri.fsPath, languageId: doc.languageId }));
       if (stale()) {
@@ -199,6 +252,7 @@ class DocumentScanner {
       }
       const check = await this.engine.checkText(text);
       diagnostics = [...fromScan(this.vscode, doc, text.length, scan), ...fromCheckText(this.vscode, doc, check)];
+      exact = exactRanges(doc, text.length, scan);
       this.onEngineOk();
     } catch (error) {
       const kind = error && error.kind;
@@ -212,18 +266,23 @@ class DocumentScanner {
     if (stale()) {
       return;
     }
-    this.collection.set(doc.uri, diagnostics);
+    this.publish(doc, version, diagnostics, exact);
   }
 
   forget(doc) {
     const key = doc.uri.toString();
     clearTimeout(this.timers.get(key));
     this.timers.delete(key);
+    this.waiting.delete(key);
+    this.current.delete(key);
     this.queued.delete(key);
     if (this.running.has(key)) {
       this.closed.add(key);
     }
     this.collection.delete(doc.uri);
+    if (this.results.delete(key)) {
+      this.onResults();
+    }
   }
 
   async idle() {
@@ -241,4 +300,4 @@ class DocumentScanner {
   }
 }
 
-module.exports = { DocumentScanner, fromScan, fromCheckText, tooLargeForEngine, SOURCE, TOO_LARGE };
+module.exports = { DocumentScanner, fromScan, fromCheckText, tooLargeForEngine, NOTEBOOK_CELL, SCANNED_SCHEMES, SOURCE, TOO_LARGE };

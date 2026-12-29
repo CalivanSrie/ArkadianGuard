@@ -749,7 +749,8 @@ mod tests {
             };
             let out = child.output().unwrap();
             let said = String::from_utf8_lossy(&out.stdout).into_owned();
-            assert!(said.contains(&real), "{drive:?}: {said}");
+            let whole = said.lines().any(|line| line.trim_end().ends_with(&real));
+            assert!(whole, "{drive:?}: {said}");
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

@@ -210,14 +210,53 @@ test("vsc_10 the manifest is pre-release, Apache-2.0, has no npm dependencies an
   assert.equal(manifest.capabilities.untrustedWorkspaces.supported, "limited");
   assert.ok(fs.existsSync(path.join(h.EXTENSION_DIR, manifest.main)));
   const text = JSON.stringify(manifest).toLowerCase();
-  for (const word of ["stable", "official release", "production ready", "general availability", "telemetry", "http:", "https:"]) {
+  for (const word of ["stable", "official release", "production ready", "general availability", "telemetry", "http:", "mailto:", ".com\"@"]) {
     assert.ok(!text.includes(word), `package.json says ${word}`);
   }
+  assert.deepEqual([manifest.homepage, manifest.repository, manifest.bugs], [
+    "https://arkadianguard.com",
+    { type: "git", url: "https://github.com/CalivanSrie/ArkadianGuard.git" },
+    { url: "https://github.com/CalivanSrie/ArkadianGuard/issues" },
+  ]);
+  assert.equal(text.split("https:").length - 1, 3, "only the three links of the project are in package.json");
   assert.ok(text.includes("non-official"));
   assert.deepEqual(
     manifest.contributes.commands.map((c) => c.command).sort(),
-    ["arkguard.checkSinceSnapshot", "arkguard.copyRedacted", "arkguard.createSnapshot", "arkguard.rollback"],
+    ["arkguard.checkSinceSnapshot", "arkguard.copyRedacted", "arkguard.createSnapshot", "arkguard.refreshSnapshots", "arkguard.rollback"],
   );
+});
+
+test("vsc_18 the views, their buttons and the drawing named in the manifest all exist", () => {
+  const { viewsContainers, views, viewsWelcome, menus, commands } = manifest.contributes;
+  const { control, vscode } = createFakeVscode();
+  const extension = require("./fake-vscode").freshExtension(vscode);
+  extension.activateWith({ extensionPath: h.EXTENSION_DIR, subscriptions: [] }, { platform: "win32", engine: {} });
+  const declared = views.arkguard.map((v) => v.id);
+  assert.deepEqual([...control.views.keys()].sort(), [...declared].sort());
+  assert.deepEqual(Object.keys(views), viewsContainers.activitybar.map((c) => c.id));
+  for (const icon of [...viewsContainers.activitybar, ...views.arkguard].map((x) => x.icon)) {
+    const drawing = fs.readFileSync(path.join(h.EXTENSION_DIR, icon), "utf8");
+    assert.match(drawing, /^<svg [^>]*width="24" height="24"/);
+    assert.deepEqual(drawing.split('fill="').slice(1).map((part) => part.split('"')[0]), ["currentColor"]);
+    assert.ok(!/<script|href|<image|<style/i.test(drawing));
+  }
+  const known = commands.map((c) => c.command);
+  for (const id of known) {
+    assert.ok(control.handlers.has(id), `${id} has no handler`);
+  }
+  for (const entry of Object.values(menus).flat()) {
+    assert.ok(known.includes(entry.command), `${entry.command} is in a menu but not declared`);
+  }
+  for (const entry of [...menus["view/title"], ...menus["view/item/context"].filter((e) => e.group.startsWith("inline"))]) {
+    assert.match(commands.find((c) => c.command === entry.command).icon, /^\$\([a-z-]+\)$/);
+  }
+  for (const entry of viewsWelcome) {
+    assert.ok(declared.includes(entry.view));
+    for (const [, target] of entry.contents.matchAll(/\]\(([^)]*)\)/g)) {
+      assert.ok(known.includes(target.replace(/^command:/, "")), target);
+    }
+  }
+  assert.ok(menus["view/item/context"].filter((e) => e.command === "arkguard.rollback").every((e) => e.when.endsWith("viewItem == snapshot.whole")));
 });
 
 test("vsc_10 code files have no comments, no Thai script and use no network module", () => {
@@ -248,27 +287,50 @@ test("vsc_10 the comment finder finds comments", () => {
 });
 
 const SHARED_API = [
+  "CodeAction",
+  "CodeActionKind.QuickFix",
   "Diagnostic",
   "DiagnosticSeverity.Error",
   "DiagnosticSeverity.Information",
   "DiagnosticSeverity.Warning",
+  "EventEmitter",
+  "Position",
   "Range",
   "StatusBarAlignment.Left",
+  "ThemeColor",
+  "ThemeIcon",
+  "ThemeIcon.File",
+  "ThemeIcon.Folder",
+  "TreeItem",
+  "TreeItemCollapsibleState.Collapsed",
+  "TreeItemCollapsibleState.Expanded",
+  "TreeItemCollapsibleState.None",
+  "Uri.file",
+  "WorkspaceEdit",
   "commands.registerCommand",
   "env.clipboard",
   "languages.createDiagnosticCollection",
+  "languages.registerCodeActionsProvider",
   "window",
+  "window.activeNotebookEditor",
   "window.activeTextEditor",
   "window.createOutputChannel",
   "window.createStatusBarItem",
+  "window.createTreeView",
+  "window.onDidChangeActiveNotebookEditor",
+  "window.onDidChangeActiveTextEditor",
   "window.showErrorMessage",
   "window.showInformationMessage",
   "window.showInputBox",
   "window.showQuickPick",
+  "window.showTextDocument",
   "window.showWarningMessage",
+  "workspace.applyEdit",
+  "workspace.asRelativePath",
   "workspace.getConfiguration",
   "workspace.isTrusted",
   "workspace.onDidChangeTextDocument",
+  "workspace.onDidChangeWorkspaceFolders",
   "workspace.onDidCloseTextDocument",
   "workspace.onDidGrantWorkspaceTrust",
   "workspace.onDidOpenTextDocument",

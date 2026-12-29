@@ -2,6 +2,34 @@
 
 Versions with a label such as `-alpha.1` are pre-releases. There is no official release yet.
 
+## [0.9.3-alpha.1] - 2026-12-29
+
+For Windows x64. **Please update**: in rare cases the earlier versions keep a copy of the wrong file, or let an agent read a folder beside your project without a question.
+
+### Security
+
+- **A folder or file whose name ends with a dot or a space** (`documents.\a.txt`): before a write, ArkadianVault kept a copy of `documents\a.txt`, which can be another file, and asked nothing. The write now asks first and says that no copy is kept. The same holds for `notes.txt.::$DATA`. Versions `0.9.0` to `0.9.2` have this problem
+- Commands that go through such a name when it is on the disk now ask, also when the name is written in its short form (`PROJEC~2`), when a path holds several such names, or when a name of only dots stands before a `..`. Before, a command such as `cat ../project./notes.txt` could read the folder beside the project without a question
+- `notes.txt:$abc`, with one colon, is a hidden part of the file and not the file. It is now refused
+- A Glob pattern with a space in a folder name, such as `<project> - Copy/*.md`, could list file names outside the project. The pattern is now checked as a whole
+
+### Fixed
+
+- **Projects opened by a short Windows name** (`C:\Users\RUNNER~1\…`): no copy was kept before a write, every command asked, and `arkguard approve` remembered nothing. The name is now read as the full one. Versions `0.9.0` to `0.9.2` have this problem
+- A question about a write without a copy no longer says that a snapshot was taken, and gives its reason once
+- A search pattern that names tens of thousands of places asks at once. Before, it took 25 seconds until it was blocked
+- Editor extension: a rollback that leaves some files as they were is a warning now. Before, it read like a failure
+
+### Added
+
+- **Editor extension:** a side bar with the findings of your open files and the snapshots of the folder, the number of findings in the status bar, and a light bulb that replaces a value with a placeholder or copies the whole file with the secrets hidden
+- The release holds the editor extension as a signed file too. A workflow in this repository sends exactly that file to the Visual Studio Marketplace and Open VSX, and then compares what the stores give out with it
+- One set of test texts that the Claude Code plugin, the editor extension, the browser extension and the engine all have to pass
+
+### Changed
+
+- The Extensions Privacy Notice is version 7: the list of snapshots in the side bar starts the `arkguard` program too, while you have it open in a folder you trust. Nothing new is read, kept or sent
+
 ## [0.9.2-alpha.1] - 2026-12-29
 
 For Windows x64. **Please update** if you keep your own rules for Claude Code, or if an administrator locks rules for your computer.
