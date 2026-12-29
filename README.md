@@ -12,7 +12,7 @@
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
-[Install](#-install) · [What it does](#-what-it-does) · [Where it works](#-where-it-works) · [Help wanted](#-help-wanted) · [Principles](#%EF%B8%8F-principles) · [Roadmap](#-status-and-roadmap) · [Source](#-source) · [Credits](#-credits) · [License](#-license)
+[Install](#-install) · [Update or remove](#-update-turn-off-or-remove) · [What it does](#-what-it-does) · [Where it works](#-where-it-works) · [FAQ](#-faq) · [Help wanted](#-help-wanted) · [Principles](#%EF%B8%8F-principles) · [Roadmap](#-status-and-roadmap) · [Source](#-source) · [Credits](#-credits) · [License](#-license)
 
 </div>
 
@@ -26,35 +26,71 @@ ArkadianGuard checks what an AI wants to do **before** it touches real work, and
 
 </div>
 
+The same in text, with the real messages:
+
+```text
+Claude wants to run    git push --force
+ArkadianGuard          REQUIRE_APPROVAL RULE-DESTRUCTIVE-OR-NET-INTERCEPT — Destructive or network command. Waiting for you to confirm.
+
+Claude wants to read   .env
+ArkadianGuard          DENY RULE-SECRET-LEAK-BLOCK — Secret file. Agents are not allowed to read it.
+
+In settings.txt        password=hunter2
+What Claude gets       password=[[ARKGUARD:secret-assignment:1]]
+```
+
 ## 🚀 Install
 
 > [!IMPORTANT]
 > This is a **pre-release** for Windows x64. There is no official release yet.
 
-**Claude Code plugin.** In Claude Code:
+**You need** 64-bit Windows and one of these tools. No account and no administrator rights.
+
+| Tool | Tried with |
+|---|---|
+| Windows | 11 (10 has not been tried) |
+| Claude Code | 2.1.302 and 2.1.358 |
+| VS Code | 1.151.1 (1.90 is the oldest it accepts) |
+| [Antigravity IDE](https://antigravity.google), Google's code editor built on VS Code | 2.10.0 |
+
+### Claude Code
+
+Type these two lines in Claude Code:
 
 ```text
 /plugin marketplace add CalivanSrie/ArkadianGuard
 /plugin install arkguard@arkadianguard
 ```
 
-Then ask Claude for something in your project. A window with the terms opens: read to the end and click **Accept**. A second window asks whether to set up this project. After that, ask Claude again.
+1. Ask Claude for something in your project. A window with the terms opens: read to the end and click **Accept**
+2. A second window asks whether to set up this project
+3. Ask Claude again
 
-> [!NOTE]
-> **Why is every tool call blocked at first?** On purpose. ArkadianGuard starts checking only after you agree to its terms, and until then it lets nothing through unchecked.
+Until you accept the terms, every tool call is blocked. That is on purpose: nothing goes through unchecked.
 
-**VS Code extension.** Get it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard), where it shows as a pre-release. The scan of open files works at once.
+### VS Code and Antigravity IDE
 
-**Antigravity IDE** gets the same extension from Open VSX. It is waiting there for approval of the publisher name and cannot be installed from it yet.
+It is the same extension in both. Get it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) for VS Code or from [Open VSX](https://open-vsx.org/extension/arkadianguard/arkguard) for Antigravity IDE, or search for **ArkadianGuard** in the Extensions view. The scan of open files works at once.
 
-The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) has the files, their SHA-256 and how to check the signature. [CHANGELOG.md](CHANGELOG.md) says what is new.
+The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) has the plugin as a file, its SHA-256 and how to check the signature.
 
-**Already on an earlier version?** Please update. `0.9.0-alpha.1` lets through secrets that later versions hide, and up to `0.9.1-alpha.1` the chat did not say when your own rules, or rules an administrator locked, were not used. VS Code updates the extension by itself unless you turned that off. For the Claude Code plugin, run these in a terminal and start Claude Code again:
+## 🔄 Update, turn off or remove
+
+**Update.** Please do, because every version so far closed gaps of the one before: [CHANGELOG.md](CHANGELOG.md) says which. The editors update the extension by themselves unless you turned that off. For Claude Code, run this in a terminal and start Claude Code again:
 
 ```text
 claude plugin marketplace update arkadianguard
 claude plugin update arkguard@arkadianguard
 ```
+
+**Turn off or remove.** In an editor, use the Extensions view. For Claude Code, run one of these and start it again:
+
+```text
+claude plugin disable arkguard@arkadianguard
+claude plugin uninstall arkguard@arkadianguard
+```
+
+After that Claude Code works as it did before. ArkadianGuard adds no files to your project. Your settings, copies of files and logs stay in `%APPDATA%\ArkadianGuard` and `%LOCALAPPDATA%\ArkadianGuard`. Delete both folders if you do not need the copies any more: they cannot be restored afterwards. The [privacy notice](arkguard/legal/PRIVACY-EXTENSIONS.md) lists everything that is kept and for how long.
 
 ## ✨ What it does
 
@@ -72,6 +108,23 @@ claude plugin update arkguard@arkadianguard
 
 </div>
 
+**A verdict** in VS Code or Antigravity IDE looks like this:
+
+```text
+RED — Stop: before use, read 1 changed file yourself and confirm it
+  package.json — changed a package list: read the change yourself, then confirm the file
+```
+
+**Getting a file back.** In an editor, open the Command Palette and choose **ArkadianGuard: Roll back to a snapshot**. For a file that Claude Code changed, open PowerShell in the folder of your project:
+
+```powershell
+$arkguard = (Get-ChildItem "$env:USERPROFILE\.claude\plugins\cache\arkadianguard\arkguard\*\native\arkguard.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+& $arkguard vault
+& $arkguard vault restore <id>
+```
+
+The first command lists the copies. The second shows what would change and prints the line that does it. The file as it is now is kept first, so this can be undone too.
+
 All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEATURES.md)**
 
 ## 🧩 Where it works
@@ -79,14 +132,22 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 | Extension | Windows | macOS and Linux |
 |---|---|---|
 | 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.2-alpha.1) | Not yet: needs the `arkguard` program |
-| 🧩 **VS Code and Antigravity IDE** | ✅ [Pre-release out for VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) · Open VSX waiting for approval | The scan of open files is built to work there. No package yet |
+| 🧩 **VS Code and Antigravity IDE** | ✅ Pre-release out for [VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) and [Antigravity IDE](https://open-vsx.org/extension/arkadianguard/arkguard) | The scan of open files is built to work there. No package yet |
 | 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | 🔄 Built and tried on the 8 sites in Chrome · waiting for review in the Chrome and Edge stores | Needs no program. Not tried there yet |
+
+## ❓ FAQ
+
+**It asks about something harmless. What can I do?** Say yes in Claude Code, and it runs that one time. For a command you use all the time, set `$arkguard` as in [Getting a file back](#-what-it-does) and run `& $arkguard approve`: it lists what was asked and remembers one exact command for this project. You can also write rules of your own. A denied call cannot be answered, so do that step yourself. If a rule is wrong, please [say so](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=suggest-a-rule.yml).
+
+**Can a log or a bug report give away a secret?** ArkadianGuard never writes the secret values it recognises into its logs and reports. Commands, paths and your user name are in them, and so is a secret it did not recognise. Read them through before you share them, and never paste a real secret into an issue. Report a gap in the protection [privately](SECURITY.md).
+
+**How is this different from writing my own Claude Code hooks?** A hook only starts a program, and what that program checks is up to you. ArkadianGuard is such a program, ready to use: tested rules for secrets, commands and paths, links followed to where they really lead, results cleaned before Claude reads them, a copy before each write, and a log. If it cannot run, Claude Code blocks the call.
 
 ## 🤝 Help wanted
 
-- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles on both and most of its tests pass there, now with the encrypted vault too. If you use macOS or Linux and would like to try early builds, [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose)
-- **A secret or a command it misses.** [Suggest a rule](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose) with a made-up example. This is the most useful thing you can send, and it needs no code
-- **Bugs and ideas** are welcome as issues too. Pull requests from outside are not accepted for now; [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
+- **A secret or a command it misses.** [Suggest a rule](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=suggest-a-rule.yml) with a made-up example. This is the most useful thing you can send, and it needs no code. For example: "`acme_live_4f9c2b7e81d05a36c9e2` should be hidden, because keys of Acme start with `acme_live_`. `acme_live_docs` should stay readable"
+- **macOS and Linux.** The `arkguard` program runs on Windows only for now, because its checks on links, folders and file permissions have to be just as strict elsewhere before they can be trusted. The source already compiles on both and most of its tests pass there, now with the encrypted vault too. If you would like to try early builds, [tell us about your system](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=mac-linux.yml)
+- **Bugs** go into the [bug form](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=bug-report.yml), and ideas are welcome as issues too. Pull requests from outside are not accepted for now; [CONTRIBUTING.md](CONTRIBUTING.md) says how to help
 
 ## ⚖️ Principles
 
@@ -104,11 +165,10 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 Version `0.9.2-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
-1. 🔄 Open VSX, so that Antigravity IDE can install the extension
-2. 🔄 Browser extension in the Chrome and Edge stores
-3. The scan of open files in VS Code on macOS and Linux
-4. `/arkguard` commands for the Claude Code plugin
-5. 🔄 The full program on macOS and Linux, step by step
+1. 🔄 Browser extension in the Chrome and Edge stores
+2. The scan of open files in VS Code on macOS and Linux
+3. `/arkguard` commands for the Claude Code plugin
+4. 🔄 The full program on macOS and Linux, step by step
 
 The order may change as each part is checked. Watch this repository with **Watch → Custom → Releases** to hear about new versions.
 
@@ -168,8 +228,7 @@ The names ArkadianGuard, ArkadianVault, Arkadian Policy Engine and ArkadianHaus 
 
 The software is provided "as is", without warranty of any kind, and the authors are not liable for any damage arising from its use, as far as the law allows. ArkadianGuard is an aid and does not catch everything: check your text and files yourself. What you send, run or allow is your decision and your responsibility.
 
-> [!NOTE]
-> ArkadianGuard is an independent project and is not affiliated with Anthropic, Microsoft or Google.
+ArkadianGuard is an independent project and is not affiliated with Anthropic, Microsoft or Google.
 
 ---
 

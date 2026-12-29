@@ -4,15 +4,18 @@ Bug reports, rule suggestions and ideas are welcome as issues. Pull requests fro
 
 ## Suggest a rule
 
-The rules decide what ArkadianGuard recognises, so an example it misses is the most useful thing you can send. No code is needed: [open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose), choose **Suggest a rule**, and give one made-up example that should match and, if you can, one that should not. Both can become test cases of the rule.
+The rules decide what ArkadianGuard recognises, so an example it misses is the most useful thing you can send. No code is needed: open the form [**Suggest a rule**](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=suggest-a-rule.yml) and give one made-up example that should match and, if you can, one that should not. Both can become test cases of the rule. For example:
+
+- should match: `acme_live_4f9c2b7e81d05a36c9e2`, because keys of Acme start with `acme_live_`
+- should not match: `acme_live_docs`
 
 ## Try it on macOS or Linux
 
-The `arkguard` program runs on Windows only for now. If you would like to try early builds on macOS or Linux, choose **Help with macOS or Linux** on the same page.
+The `arkguard` program runs on Windows only for now. If you would like to try early builds on macOS or Linux, open the form [**Help with macOS or Linux**](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=mac-linux.yml).
 
 ## Report a bug
 
-[Open an issue](https://github.com/CalivanSrie/ArkadianGuard/issues/new/choose) with:
+Open the [bug form](https://github.com/CalivanSrie/ArkadianGuard/issues/new?template=bug-report.yml) with:
 
 - the version (`arkguard --version`), Windows version, and the version of Claude Code, VS Code or the browser
 - what you did, what happened and what you expected
