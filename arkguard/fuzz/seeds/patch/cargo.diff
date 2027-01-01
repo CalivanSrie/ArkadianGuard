@@ -1,0 +1,8 @@
+--- /dev/null
++++ b/Cargo.toml
+@@ -0,0 +1,5 @@
++[package]
++name = "a"
++
++[dependencies]
++serde = "1"

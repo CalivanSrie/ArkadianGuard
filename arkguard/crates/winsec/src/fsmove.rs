@@ -344,6 +344,42 @@ mod tests {
     const DELETE: u32 = 0x0001_0000;
     const SHARE_READ_DELETE: u32 = 0x1 | 0x4;
 
+    #[test]
+    fn tst_2_damaged_stream_lists_end_with_names_or_an_error() {
+        let entry = |name: &str, last: bool| {
+            let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_ne_bytes).collect();
+            let size = u32::try_from(24 + name.len()).unwrap();
+            let mut bytes = if last { 0 } else { size }.to_ne_bytes().to_vec();
+            bytes.extend(u32::try_from(name.len()).unwrap().to_ne_bytes());
+            bytes.extend([0u8; 16]);
+            bytes.extend(name);
+            bytes
+        };
+        let good = [entry("::$DATA", false), entry(":hidden:$DATA", true)].concat();
+        assert_eq!(
+            parse_stream_names(&good).unwrap(),
+            ["::$DATA", ":hidden:$DATA"]
+        );
+        let mut state = 0xD1B5_4A32_D192_ED03_u64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(below).unwrap()).unwrap()
+        };
+        for _ in 0..20_000 {
+            let mut bytes = good.clone();
+            for _ in 0..=next(6) {
+                let at = next(bytes.len());
+                bytes[at] = u8::try_from(next(256)).unwrap();
+            }
+            bytes.truncate(next(good.len() + 1));
+            if let Ok(names) = parse_stream_names(&bytes) {
+                assert!(names.iter().map(String::len).sum::<usize>() <= bytes.len() * bytes.len());
+            }
+        }
+    }
+
     fn open_with(path: &std::path::Path, access: u32) -> std::io::Result<std::fs::File> {
         std::fs::OpenOptions::new()
             .access_mode(access)

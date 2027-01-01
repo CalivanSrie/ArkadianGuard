@@ -1290,8 +1290,26 @@ fn pol_3_the_hook_tells_the_user_that_a_broken_rules_file_is_not_used() {
             message.contains("your agent rules in") && message.contains("are not used"),
             "{reply}"
         );
-        assert!(reply.get("hookSpecificOutput").is_none(), "{reply}");
+        assert_eq!(
+            reply["hookSpecificOutput"]["permissionDecision"], "ask",
+            "{reply}"
+        );
     }
+    let plan = run(&ctx, &["--json", "policy", "rules", "clear"], None).json();
+    let cleared = run(
+        &ctx,
+        &[
+            "policy",
+            "rules",
+            "clear",
+            "--confirm",
+            plan["plan_id"].as_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(cleared.code, 0, "{}", cleared.err);
+    let quiet = run(&ctx, &hook, Some(call.as_bytes()));
+    assert_eq!((quiet.code, quiet.out.trim()), (0, ""), "{}", quiet.err);
 }
 
 #[test]

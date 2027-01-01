@@ -175,6 +175,9 @@ struct RawCommands {
     deny_options_note: String,
     deny_options: Vec<DenyOptions>,
     #[allow(dead_code)]
+    deny_lines_note: String,
+    deny_lines: Vec<RawDenyLine>,
+    #[allow(dead_code)]
     no_pipe_input_note: String,
     no_pipe_input: Vec<String>,
     allow: Vec<RawAllow>,
@@ -187,6 +190,19 @@ pub struct DenyOptions {
     pub long: Vec<String>,
     pub short: String,
     pub slash: String,
+    #[serde(default = "reads_more")]
+    pub why: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDenyLine {
+    pattern: String,
+    why: String,
+}
+
+fn reads_more() -> String {
+    "reads more than the workspace shows (hidden, ignored or packed files)".to_owned()
 }
 
 impl DenyOptions {
@@ -218,6 +234,7 @@ pub struct CommandList {
     pub tools: Vec<String>,
     pub deny_args: Vec<String>,
     pub deny_options: Vec<DenyOptions>,
+    pub deny_lines: Vec<(Regex, String)>,
     pub no_pipe_input: Vec<String>,
     pub allow: Vec<(String, Regex)>,
 }
@@ -231,7 +248,15 @@ impl CommandList {
             let re = compile(&a.id, &format!("^(?:{})$", a.pattern))?;
             allow.push((a.id, re));
         }
+        let mut deny_lines = Vec::new();
+        for d in raw.deny_lines {
+            deny_lines.push((
+                compile("deny_lines", &format!("^(?:{})$", d.pattern))?,
+                d.why,
+            ));
+        }
         Ok(CommandList {
+            deny_lines,
             tools: raw.tools,
             deny_args: raw.deny_args,
             deny_options: raw.deny_options,
@@ -2312,17 +2337,13 @@ pub(crate) fn unlisted_command(list: &CommandList, action: &str) -> Option<Strin
         }) {
             return Some(format!("{} has the option {}", name, short(arg)));
         }
-        if let Some(arg) = list
+        if let Some((arg, why)) = list
             .deny_options
             .iter()
             .filter(|d| d.programs.iter().any(|p| p == name))
-            .find_map(|d| d.hit(&words[1..]))
+            .find_map(|d| d.hit(&words[1..]).map(|arg| (arg, &d.why)))
         {
-            return Some(format!(
-                "{} {} reads more than the workspace shows (hidden, ignored or packed files)",
-                name,
-                short(arg)
-            ));
+            return Some(format!("{name} {} {why}", short(arg)));
         }
         if piped && list.no_pipe_input.iter().any(|p| p == name) {
             return Some(format!("{name} after | reads the files named by its input"));
@@ -2331,6 +2352,9 @@ pub(crate) fn unlisted_command(list: &CommandList, action: &str) -> Option<Strin
             .chain(words[1..].iter().copied())
             .collect::<Vec<_>>()
             .join(" ");
+        if let Some((_, why)) = list.deny_lines.iter().find(|(re, _)| re.is_match(&line)) {
+            return Some(format!("{} {why}", short(&line)));
+        }
         if !list.allow.iter().any(|(_, re)| re.is_match(&line)) {
             return Some(format!(
                 "{} is not on the allowed command list",
@@ -4480,6 +4504,112 @@ mod tests {
             "{}",
             v.reason
         );
+    }
+
+    #[test]
+    fn agp_12_a_word_that_looks_harmless_does_not_run_change_or_overwrite_anything() {
+        for ws in [win(), Workspace::linux("/home/me/app", "/home/me").unwrap()] {
+            for (cmd, why) in [
+                ("java version", "java version is not on"),
+                ("javac version", "javac version is not on"),
+                ("dotnet version", "dotnet version is not on"),
+                ("rustc version", "rustc version is not on"),
+                ("yarn version", "yarn version is not on"),
+                ("hostname other", "hostname other is not on"),
+                ("hostname -b other", "hostname -b other is not on"),
+                ("hostname -F names.txt", "hostname -F names.txt is not on"),
+                ("tree -o src/a.rs", "tree -o writes the list into a file"),
+                ("tree -ao src/a.rs", "tree -ao writes the list into a file"),
+                (
+                    "tree -R -L 1 -H . src",
+                    "tree -R writes the list into a file",
+                ),
+                (
+                    "cargo test -- --logfile src/a.rs",
+                    "cargo --logfile writes into the file it names",
+                ),
+                (
+                    "cargo fmt -- --print-config default src/a.rs",
+                    "cargo --print-config writes into the file it names",
+                ),
+                ("npm run env", "can print every environment variable"),
+                (
+                    "npm run --silent env",
+                    "can print every environment variable",
+                ),
+                ("yarn run env -s", "can print every environment variable"),
+                ("PNPM run env", "can print every environment variable"),
+                (
+                    "tree --output=src/a.rs",
+                    "tree has the option --output=src/a.rs",
+                ),
+            ] {
+                let v = decide(&ws, cmd, &ws.root);
+                assert_eq!(v.decision, Decision::RequireApproval, "{cmd}: {}", v.reason);
+                assert!(v.reason.contains(why), "{cmd}: {}", v.reason);
+            }
+            for cmd in [
+                "java --version",
+                "java -version",
+                "javac -version",
+                "dotnet --version",
+                "rustc --version",
+                "yarn --version",
+                "npm version",
+                "go version",
+                "docker version",
+                "hostname",
+                "hostname -f",
+                "tree src",
+                "tree -a -L 2 src",
+                "cargo test --lib -- --nocapture",
+                "cargo build --profile dev",
+                "npm run environment",
+                "npm run build:env",
+            ] {
+                let v = decide(&ws, cmd, &ws.root);
+                assert_eq!(v.decision, Decision::Allow, "{cmd}: {}", v.reason);
+            }
+        }
+    }
+
+    #[test]
+    fn agp_5_a_server_called_dot_dot_is_never_inside_the_workspace() {
+        let ws = win();
+        let inside = ws.root.trim_start_matches('/').to_owned();
+        for path in [
+            "//../x".to_owned(),
+            format!("//../{inside}/src/a.rs"),
+            format!("\\\\..\\..\\{inside}\\src\\a.rs"),
+            format!("//./../{inside}/src/a.rs"),
+            format!("//../a/../../{inside}/src/a.rs"),
+        ] {
+            let v = decide(&ws, "read_file", &path);
+            assert_eq!(v.decision, Decision::Deny, "{path}: {}", v.canonical_path);
+        }
+    }
+
+    #[test]
+    fn agp_12_a_backslash_inside_an_option_does_not_hide_it() {
+        for ws in [win(), Workspace::linux("/home/me/app", "/home/me").unwrap()] {
+            for cmd in [
+                "git diff --\\output=src/a.rs",
+                "git diff -\\-output=src/a.rs",
+                "git log --out\\put=src/a.rs",
+                "rg --pr\\e=x y",
+                "tree -\\o src/a.rs",
+                "g\\it diff --output=src/a.rs",
+            ] {
+                let v = decide(&ws, cmd, &ws.root);
+                assert!(
+                    v.decision >= Decision::RequireApproval,
+                    "{cmd} in {}: {} {}",
+                    ws.root,
+                    v.rule_id,
+                    v.reason
+                );
+            }
+        }
     }
 
     #[test]

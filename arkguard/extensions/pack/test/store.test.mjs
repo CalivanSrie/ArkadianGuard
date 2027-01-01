@@ -77,13 +77,13 @@ test("pkg_8 only a version with a label other than -dev, below 1.0.0, gets a sto
 test("pkg_8 the store folder holds the editor package, the plugin and a catalog that names the plugin by its hash", async () => {
   const out = path.join(root, "store-out");
   const { packages, store } = await packStore({ parts: await fakeParts("whole"), out, source, run: likeVsce() });
-  assert.equal(store, "0.9.3");
+  assert.equal(store, "0.9.4");
   assert.deepEqual((await readdir(out)).sort(), [packages[0].file, packages[3].file, "SHA256SUMS.txt", "github-release", "marketplace.json"].sort());
   const [editor, plugin, catalog] = await Promise.all(packages.map((item) => readFile(path.join(out, item.file))));
   const files = unzip(editor);
-  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.3");
+  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.4");
   const described = files.get("extension.vsixmanifest").toString("utf8");
-  assert.match(described, /Version="0\.9\.3" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
+  assert.match(described, /Version="0\.9\.4" Publisher="arkadianguard" TargetPlatform="win32-x64"/);
   assert.match(described, /PreRelease" Value="true"/);
   assert.match(described, /<GalleryFlags>Public Preview</);
   assert.equal(JSON.parse(unzip(plugin).get("arkguard/.claude-plugin/plugin.json")).version, VERSION);
@@ -121,7 +121,7 @@ test("pkg_9 the store folder also holds the scan-only editor package, with no pr
   assert.deepEqual(asked, ["win32-x64", null]);
   assert.equal(packages[3].file, `arkadianguard-vscode-${VERSION}-scan-only-store.vsix`);
   const files = unzip(packages[3].bytes);
-  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.3");
+  assert.equal(JSON.parse(files.get("extension/package.json")).version, "0.9.4");
   assert.doesNotMatch(files.get("extension.vsixmanifest").toString("utf8"), /TargetPlatform/);
   assert.equal([...files.keys()].some((name) => name.endsWith(".exe") || name.includes("/program/")), false);
   assert.ok(unzip(packages[0].bytes).has("extension/native/arkguard.exe"));
@@ -145,7 +145,7 @@ test("pkg_8 a package that vsce changed, or that describes the extension in anot
     "an extra file": [(files) => [...files, { name: "extension/extra.js", bytes: "x" }], /not on its list.*extra\.js/],
     "a lost file": [(files) => files.filter((file) => file.name !== "extension/src/cli.js"), /lack files.*cli\.js/],
     "a changed source": [edit("extension/src/cli.js", '"use strict"', '"use  strict"'), /cli\.js.*was changed by vsce/],
-    "another version": [edit("extension.vsixmanifest", 'Version="0.9.3"', 'Version="0.9.4"'), /does not describe the extension as expected/],
+    "another version": [edit("extension.vsixmanifest", 'Version="0.9.4"', 'Version="0.9.5"'), /does not describe the extension as expected/],
     "no pre-release mark": [edit("extension.vsixmanifest", /<Property Id="[^"]*PreRelease"[^>]*>/, ""), /does not describe the extension as expected/],
     "another target": [edit("extension.vsixmanifest", "win32-x64", "linux-x64"), /does not describe the extension as expected/],
     "the mark only in a comment": [edit("extension.vsixmanifest", /(<Property Id="[^"]*PreRelease"[^>]*>)/, "<!--$1-->"), /does not describe the extension as expected/],

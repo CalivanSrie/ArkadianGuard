@@ -1,0 +1,26 @@
+{
+ "session_id": "fixture-session_id",
+ "transcript_path": "C:\\Users\\dev\\.claude\\projects\\I--work-app\\1657fabd-0a7b-4a3e-ad50-8c0307878262.jsonl",
+ "cwd": "I:\\work\\app",
+ "scratchpad_dir": "C:\\Users\\dev\\AppData\\Local\\Temp\\claude\\I--work-app\\1657fabd-0a7b-4a3e-ad50-8c0307878262\\scratchpad",
+ "prompt_id": "fixture-prompt_id",
+ "permission_mode": "default",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Bash",
+ "tool_input": {
+  "command": "echo hello",
+  "description": "Print hello"
+ },
+ "tool_response": {
+  "stdout": "hello",
+  "stderr": "",
+  "interrupted": false,
+  "isImage": false,
+  "noOutputExpected": false
+ },
+ "tool_use_id": "fixture-tool_use_id",
+ "duration_ms": 801
+}

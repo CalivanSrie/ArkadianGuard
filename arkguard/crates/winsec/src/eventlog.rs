@@ -239,6 +239,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tst_2_damaged_event_records_end_the_walk_without_a_panic() {
+        let good = [
+            record("Other", 1, "secret of another"),
+            record("ArkadianGuard", 1, "one"),
+        ]
+        .concat();
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(below).unwrap()).unwrap()
+        };
+        for _ in 0..20_000 {
+            let mut buffer = good.clone();
+            for _ in 0..=next(6) {
+                let at = next(buffer.len());
+                buffer[at] = u8::try_from(next(256)).unwrap();
+            }
+            buffer.truncate(next(good.len() + 1));
+            let mut out = Vec::new();
+            parse_records(&buffer, "ArkadianGuard", &mut out);
+            assert!(out.len() <= 2);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "writes one entry to the real Application log"]

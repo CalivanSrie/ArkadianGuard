@@ -4332,15 +4332,24 @@ mod tests {
         let read = hook_json("Read", json!({"file_path": ws.join("README.md")}), &ws);
         for _ in 0..2 {
             let view = hook(env, root, &read).unwrap();
-            assert_eq!(view.answer, Answer::Silent);
+            let Answer::Ask(why) = &view.answer else {
+                panic!("a call went on without the user's rules: {:?}", view.answer);
+            };
+            assert!(why.contains("USER-RULES-NOT-USED"), "{why}");
             let told = told_to_the_user(&view);
             let message = told["systemMessage"].as_str().unwrap();
             assert!(
                 message.contains("your agent rules in") && message.contains("line 2"),
                 "{message}"
             );
-            assert!(told.get("hookSpecificOutput").is_none(), "{told}");
         }
+        let secret = hook_json("Read", json!({"file_path": ws.join(".env")}), &ws);
+        let denied = hook(env, root, &secret).unwrap();
+        assert!(
+            matches!(denied.answer, Answer::Deny(_)),
+            "{:?}",
+            denied.answer
+        );
     }
 
     #[test]

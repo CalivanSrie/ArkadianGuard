@@ -186,6 +186,19 @@ fn stored_warning(stored: &Stored) -> Option<String> {
     })
 }
 
+const USER_RULES_NOT_USED: &str = "USER-RULES-NOT-USED";
+
+fn hold_back_without_user_rules(stored: &Stored, verdict: &mut AgentVerdict) {
+    if stored.problems.is_empty() || verdict.decision >= Decision::RequireApproval {
+        return;
+    }
+    verdict.decision = Decision::RequireApproval;
+    USER_RULES_NOT_USED.clone_into(&mut verdict.rule_id);
+    verdict.reason = "Your own agent rules for this workspace cannot be used, so what they forbid is not known. Until they can be, nothing that the rules check is let through without asking. `arkguard policy rules check` says what is wrong.".to_owned();
+    verdict.source = RuleSource::User;
+    verdict.lowered = false;
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EvalView {
     pub workspace_id: String,
@@ -220,6 +233,7 @@ pub fn eval(
     let locked = agent_locked::load();
     let layers: Vec<&UserRules> = locked.rules.iter().chain(stored.rules.iter()).collect();
     let mut verdict = evaluate_on_disk(rules, &ws, &layers, action, target);
+    hold_back_without_user_rules(&stored, &mut verdict);
     locked.hold_back(&mut verdict);
     verdict.canonical_path = shorten(&ws, &verdict.canonical_path);
     verdict.reason = shorten(&ws, &verdict.reason);
@@ -1100,7 +1114,15 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "DENY **\nMAYBE x\n").unwrap();
         let v = eval(env, root, "read_file", "src/a.rs").unwrap();
-        assert_eq!((v.verdict.decision, v.user_rules), (Decision::Allow, 0));
+        assert_eq!(
+            (v.verdict.decision, v.verdict.rule_id.as_str(), v.user_rules),
+            (Decision::RequireApproval, USER_RULES_NOT_USED, 0)
+        );
+        let denied = eval(env, root, "read_file", ".env").unwrap().verdict;
+        assert_eq!(
+            (denied.decision, denied.rule_id.as_str()),
+            (Decision::Deny, "RULE-SECRET-LEAK-BLOCK")
+        );
         assert!(
             v.warnings[0].contains("are not used") && v.warnings[0].contains("line 2"),
             "{:?}",
@@ -1114,6 +1136,8 @@ mod tests {
         let plan = rules_clear_plan(env, root).unwrap();
         rules_clear(env, root, &plan.plan_id).unwrap();
         assert!(!path.exists());
+        let after = eval(env, root, "read_file", "src/a.rs").unwrap();
+        assert_eq!(after.verdict.decision, Decision::Allow);
     }
 
     #[test]

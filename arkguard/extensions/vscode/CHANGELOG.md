@@ -2,6 +2,11 @@
 
 ArkadianGuard for VS Code and Antigravity IDE. Every version so far is a **pre-release / non-official**; extension stores show the number without the label. The changes of the whole project, with the Claude Code plugin, are at https://arkadianguard.com/changelog.
 
+## 0.9.4-alpha.1 (2027-01-01)
+
+- The `arkguard` program inside is the one of this version. What changed in it is for the Claude Code plugin: while your own rules cannot be used, calls wait for your answer and no longer go on with a warning only.
+- The editor scan and the commands work as before.
+
 ## 0.9.3-alpha.1 (2026-12-29)
 
 - **New: a side bar.** **Findings in Open Files** lists what was found, and a click goes to the line. **Snapshots** lists the snapshots of the folder, with buttons to check the changes since one or to roll back, and keeps the last check at the top.

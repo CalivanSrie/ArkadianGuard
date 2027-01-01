@@ -1,0 +1,6 @@
+[core]
+	fsmonitor = "sh -c x"
+[include]
+	path = ../x
+[filter "lfs"]
+	clean = git-lfs clean

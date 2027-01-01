@@ -1,6 +1,6 @@
 # ArkadianGuard browser extension (phase C)
 
-**Status: Pre-release / Non-official** (`0.9.3-alpha.1`). In the Chrome Web Store and in Microsoft Edge Add-ons. Switched on for 8 AI chat sites and tried on them in a real browser on 2026-12-12. The fixes made after that try passed on Gemini, Perplexity, DeepSeek and Grok on 2026-12-24, and against real editors (Lexical, ProseMirror, Quill) on local pages. On ChatGPT, a plain message and the warning box were tried again on 2026-12-27. Claude, Copilot and Mistral have not been tried again.
+**Status: Pre-release / Non-official** (`0.9.4-alpha.1`). In the Chrome Web Store and in Microsoft Edge Add-ons. Switched on for 8 AI chat sites and tried on them in a real browser on 2026-12-12. The fixes made after that try passed on Gemini, Perplexity, DeepSeek and Grok on 2026-12-24, and against real editors (Lexical, ProseMirror, Quill) on local pages. On ChatGPT, a plain message and the warning box were tried again on 2026-12-27. Claude, Copilot and Mistral have not been tried again.
 
 This file is also in the package. Its paths are those of the source folder `extensions/browser`: in the package, the content of `src/` is at the top, and the build script and the tests are left out.
 

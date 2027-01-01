@@ -23,14 +23,20 @@
     "--open",
     "--files0-from"
   ],
-  "deny_options_note": "Options that make a search read every file, hidden, ignored and packed ones too, or make git take them in (git add -f, then git diff --cached shows them · git grep --no-index) (.env, keys · rg -z starts decompressors) — the command then waits. long = prefixes of --options, short = letters inside -abc, slash = letters of /x switches (before ':'). Long options also match when shortened (grep --recur). rg without them skips hidden and .gitignore'd files.",
+  "deny_options_note": "Options that make a search read every file, hidden, ignored and packed ones too, or make git take them in (git add -f, then git diff --cached shows them · git grep --no-index) (.env, keys · rg -z starts decompressors) — the command then waits. long = prefixes of --options, short = letters inside -abc, slash = letters of /x switches (before ':'). Long options also match when shortened (grep --recur). rg without them skips hidden and .gitignore'd files. why = what to say when the option does something else.",
   "deny_options": [
     { "programs": ["grep", "egrep", "fgrep"], "long": ["--recursive", "--dereference-recursive", "--directories"], "short": "rRd", "slash": "" },
     { "programs": ["rg"], "long": ["--hidden", "--no-ignore", "--unrestricted", "--follow", "--search-zip", "--glob", "--iglob", "--ignore-file"], "short": "u.Lzg", "slash": "" },
     { "programs": ["tail"], "long": ["--follow"], "short": "fF", "slash": "" },
     { "programs": ["gc", "get-content"], "long": [], "short": "W", "slash": "" },
     { "programs": ["findstr"], "long": [], "short": "sSfFdD", "slash": "sfd" },
-    { "programs": ["git"], "long": ["--force", "--no-index", "--untracked", "--no-exclude-standard"], "short": "f", "slash": "" }
+    { "programs": ["git"], "long": ["--force", "--no-index", "--untracked", "--no-exclude-standard"], "short": "f", "slash": "" },
+    { "programs": ["tree"], "long": ["--output"], "short": "oR", "slash": "", "why": "writes the list into a file, over what is there, and no copy is kept" },
+    { "programs": ["cargo"], "long": ["--logfile", "--print-config"], "short": "", "slash": "", "why": "writes into the file it names, over what is there, and no copy is kept" }
+  ],
+  "deny_lines_note": "Commands that match a pattern of the allowed list below and still wait, with the reason. npm, yarn and pnpm have a script of their own called env.",
+  "deny_lines": [
+    { "pattern": "(?:npm|yarn|pnpm) run(?: .*)? env(?: .*)?", "why": "can print every environment variable, tokens too" }
   ],
   "no_pipe_input_note": "In PowerShell these read the files named by what is piped into them (echo .env | gc, ls -r | cat), so after | they wait.",
   "no_pipe_input": ["cat", "type", "gc", "get-content", "select-string", "sls"],
@@ -41,11 +47,11 @@
     { "id": "cargo", "pattern": "cargo (?:build|check|test|clippy|fmt|doc|tree|metadata|bench)(?: .*)?" },
     { "id": "node-scripts", "pattern": "(?:npm|yarn|pnpm) (?:test|t|run [A-Za-z0-9:._-]+|ls|list|outdated)(?: .*)?" },
     { "id": "docker-read", "pattern": "docker (?:ps|images|version|info)(?: .*)?" },
-    { "id": "versions", "pattern": "(?:git|cargo|rustc|npm|yarn|pnpm|docker|go|dotnet|java|javac) (?:--version|-v|version)" },
+    { "id": "versions", "pattern": "(?:git|cargo|rustc|npm|yarn|pnpm|docker|dotnet|java|javac) (?:--version|-v)|(?:java|javac) -version|(?:git|cargo|npm|pnpm|docker|go) version" },
     { "id": "echo", "pattern": "(?:echo|write-output|write-host)(?: .*)?" },
     { "id": "list", "pattern": "(?:ls|dir|tree|pwd|gci|get-childitem|get-location)(?: .*)?" },
     { "id": "read", "pattern": "(?:cat|type|more|head|tail|gc|get-content|wc)(?: .*)?" },
     { "id": "search", "pattern": "(?:grep|rg|findstr|select-string|sls)(?: .*)?" },
-    { "id": "about", "pattern": "(?:where|which|whoami|hostname|get-date)(?: .*)?|date" }
+    { "id": "about", "pattern": "(?:where|which|whoami|get-date)(?: .*)?|hostname(?: -[AIdfis])?|date" }
   ]
 }

@@ -1,6 +1,6 @@
 # ArkadianGuard source
 
-The engine, the command line program and the three extensions of version `0.9.3-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
+The engine, the command line program and the three extensions of version `0.9.4-alpha.1` (Pre-release / Non-official). What ArkadianGuard does and how to install it is in the [main README](../README.md).
 
 ## Layout
 
@@ -37,6 +37,14 @@ rustup target add wasm32-unknown-unknown
 cargo build --locked -p arkguard-wasm --target wasm32-unknown-unknown --release
 ```
 
+To check that the program and the engine inside a release were made from this source, check out the tag of that release and give the file to the rebuild script. It builds both with the settings of a release, compares them byte for byte, and lists the files that it could not compare:
+
+```powershell
+node scripts\rebuild.mjs <the .zip or .vsix of the release>
+```
+
+The script is newer than 0.9.3-alpha.1. For that release, copy it into the `scripts` folder of the tag.
+
 How to try each extension from the source is in its own README: [Claude Code plugin](plugin/claude-code/README.md), [editor extension](extensions/vscode/README.md), [browser extension](extensions/browser/README.md).
 
 ## Test
@@ -48,5 +56,7 @@ pwsh -NoProfile -File scripts\check.ps1
 It runs the formatter, `clippy`, every Rust test, the extension tests in Node, and the license and advisory checks. The last two need `cargo install cargo-deny cargo-audit`. One step compiles the program for macOS and Linux and needs `rustup target add x86_64-unknown-linux-gnu aarch64-apple-darwin`.
 
 On macOS and Linux the extension tests pass and `cargo test --locked --workspace` runs, but about 30 Rust tests fail there because they need Windows, most of them about drive letters, junctions and how Windows shells read a word. The program itself refuses to run there, so 23 tests that start it are skipped.
+
+`fuzz/run.sh <seconds>` feeds random input to the parts that read text from outside. It needs Linux, `rustup toolchain install nightly` and `cargo install cargo-fuzz`. A problem it finds is kept in `fuzz/artifacts`. `node scripts/memory-check.mjs` runs the tests of the Windows calls with the address sanitizer of Visual Studio.
 
 Test names start with the rule they prove, for example `red_4_…` for redaction or `agp_13_…` for the agent policy. The code has no comments on purpose: names and tests say what it does.

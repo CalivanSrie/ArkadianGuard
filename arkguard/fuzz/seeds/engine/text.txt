@@ -1,0 +1,3 @@
+password=ARKGUARD-FAKE-pass
+Authorization: Basic QVJLR1VBUkQ6RkFLRQ==
+[[ARKGUARD:aws-access-key-id:1]] AKIAARKGUARDFAKE0001
