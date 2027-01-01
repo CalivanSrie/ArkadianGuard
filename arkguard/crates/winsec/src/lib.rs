@@ -167,7 +167,10 @@ mod imp {
         }
         let len = usize::try_from(out.cbData).unwrap_or(0);
         let bytes = unsafe { std::slice::from_raw_parts(out.pbData, len) }.to_vec();
-        unsafe { LocalFree(out.pbData.cast()) };
+        unsafe {
+            std::ptr::write_bytes(out.pbData, 0, len);
+            LocalFree(out.pbData.cast());
+        }
         bytes
     }
 

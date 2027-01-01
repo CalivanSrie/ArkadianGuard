@@ -84,6 +84,8 @@ pub struct LineError {
     pub message: String,
 }
 
+const OTHER_LINE_BREAKS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
 fn decision_word(word: &str) -> Option<Decision> {
     match word.to_ascii_uppercase().as_str() {
         "DENY" | "BLOCK" => Some(Decision::Deny),
@@ -183,11 +185,17 @@ pub fn parse(text: &str, layer: RuleSource, windows: bool) -> Result<UserRules, 
     }
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
-        let content = raw.split('#').next().unwrap_or("").trim();
+        let mut fail = |message: String| errors.push(LineError { line, message });
+        let raw = raw.trim_end_matches('\r');
+        let rule = raw.split('#').next().unwrap_or("");
+        if raw.contains(OTHER_LINE_BREAKS) || rule.chars().any(|c| c.is_control() && c != '\t') {
+            fail("the line holds a control character, such as a line break of another system — save the file with ordinary line breaks".to_owned());
+            continue;
+        }
+        let content = rule.trim();
         if content.is_empty() {
             continue;
         }
-        let mut fail = |message: String| errors.push(LineError { line, message });
         let Some((word, rest)) = content.split_once(char::is_whitespace) else {
             fail("write a decision, then a pattern".to_owned());
             continue;
@@ -4075,6 +4083,33 @@ mod tests {
         assert!(parse(&"DENY a\n".repeat(MAX_RULES), RuleSource::User, false).is_ok());
         assert!(parse(&"#".repeat(MAX_FILE_BYTES + 1), RuleSource::User, false).is_err());
         assert_eq!(user("DENY **/**/**/*.log", false).rules[0].glob, "**/*.log");
+    }
+
+    #[test]
+    fn agp_9_a_line_break_of_another_system_never_hides_a_rule() {
+        for (text, line) in [
+            ("DENY secret.txt\rDENY other.txt", 1),
+            ("# my rules\rDENY secret.txt", 1),
+            ("ALLOW a\nDENY b\u{b}DENY c\n", 2),
+            ("DENY a\0b\n", 1),
+            ("DENY a\u{85}DENY b\n", 1),
+            ("DENY a\u{2028}DENY b\n", 1),
+            ("DENY a # first\u{2029}DENY b\n", 1),
+        ] {
+            for windows in [true, false] {
+                let errors = parse(text, RuleSource::User, windows).unwrap_err();
+                assert_eq!(errors.len(), 1, "{text:?}: {errors:?}");
+                assert_eq!(errors[0].line, line, "{text:?}");
+                assert!(errors[0].message.contains("ordinary line breaks"));
+            }
+        }
+        for text in [
+            "DENY a\r\nDENY b\r\n",
+            "DENY a\nDENY b\r",
+            "DENY\ta\nDENY b",
+        ] {
+            assert_eq!(user(text, true).rules.len(), 2, "{text:?}");
+        }
     }
 
     #[test]

@@ -1,0 +1,28 @@
+{
+ "session_id": "fixture-session_id",
+ "transcript_path": "C:\\Users\\dev\\.claude\\projects\\I--work-app\\724a7cfe-d240-47b9-88da-f1522a9c076a.jsonl",
+ "cwd": "I:\\work\\app",
+ "scratchpad_dir": "C:\\Users\\dev\\AppData\\Local\\Temp\\claude\\I--work-app\\724a7cfe-d240-47b9-88da-f1522a9c076a\\scratchpad",
+ "prompt_id": "fixture-prompt_id",
+ "permission_mode": "default",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "PostToolUse",
+ "tool_name": "Read",
+ "tool_input": {
+  "file_path": "I:\\work\\app\\src\\app.py"
+ },
+ "tool_response": {
+  "type": "text",
+  "file": {
+   "filePath": "I:\\work\\app\\src\\app.py",
+   "content": "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n",
+   "numLines": 7,
+   "startLine": 1,
+   "totalLines": 7
+  }
+ },
+ "tool_use_id": "fixture-tool_use_id",
+ "duration_ms": 13
+}

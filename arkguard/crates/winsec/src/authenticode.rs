@@ -21,11 +21,14 @@ mod imp {
 
     #[allow(unsafe_code)]
     pub fn signer_of(path: &Path) -> Result<String, WinSecError> {
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(WinSecError::Os {
+                call: "WinVerifyTrust",
+                code: 123,
+            });
+        }
+        wide.push(0);
         let mut file = WINTRUST_FILE_INFO {
             cbStruct: u32::try_from(std::mem::size_of::<WINTRUST_FILE_INFO>()).unwrap_or(0),
             pcwszFilePath: wide.as_ptr(),
@@ -138,5 +141,11 @@ mod tests {
         std::fs::write(&changed, bytes).unwrap();
         assert!(signer_of(&changed).is_err());
         assert!(signer_of(Path::new(r"C:\no\such\file.exe")).is_err());
+    }
+
+    #[test]
+    fn ext_2_a_name_cut_short_by_a_zero_has_no_signer() {
+        let cut = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\0.exe";
+        assert!(signer_of(Path::new(cut)).is_err());
     }
 }

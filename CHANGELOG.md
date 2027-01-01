@@ -2,6 +2,27 @@
 
 Versions with a label such as `-alpha.1` are pre-releases. There is no official release yet.
 
+## [0.9.4-alpha.1] - 2027-01-01
+
+For Windows x64. **Please update** if you use the Claude Code plugin with rules of your own: one bad line in the file switched them off, `DENY` rules too, and calls went on.
+
+### Security
+
+- **While your own rules cannot be used, nothing that the rules check goes on without a question.** What the built-in rules block stays blocked. Before, one bad line in the file switched all of your rules off, your `DENY` rules too, and the calls went on with a warning only. `arkguard policy rules check` says which line it is
+- **A file with your own rules whose lines end the way old Mac programs end them** was read as one rule that matches nothing, and saved without a word. So a `DENY` in it protected nothing. Such a file is now refused with the reason. If you imported rules from such a file, look at `arkguard policy rules`
+- These commands ran without a question and now ask: `java version` (it starts a program called `version` from the folder, `java --version` is fine), `hostname <name>`, `npm run env` (it prints every environment variable), and options that write over a file: `tree -o`, `tree -R`, `cargo test -- --logfile` and `cargo fmt -- --print-config`
+- Plain data is cleared from the memory that Windows gives back when ArkadianVault is opened
+
+### Added
+
+- `scripts/rebuild.mjs` builds the program and the engine, compares them byte for byte with the ones inside a released package, and lists what it could not compare
+- Fuzz targets for the parts that read text from outside, and a check of the Windows calls with the address sanitizer
+- [docs/ASSURANCE.md](docs/ASSURANCE.md) says what ArkadianGuard protects, what it does not, and how to check that
+
+### Changed
+
+- Built with Rust 1.101.0 and the newest versions of the libraries
+
 ## [0.9.3-alpha.1] - 2026-12-29
 
 For Windows x64. **Please update**: in rare cases the earlier versions keep a copy of the wrong file, or let an agent read a folder beside your project without a question.

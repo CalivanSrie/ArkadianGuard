@@ -7,9 +7,9 @@
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](#-status-and-roadmap)
 [![CI](https://github.com/CalivanSrie/ArkadianGuard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CalivanSrie/ArkadianGuard/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](#-source)
+[![Rust 1.101](https://img.shields.io/badge/rust-1.101-orange?logo=rust)](#-source)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#-help-wanted)
-[![Release: 0.9.3-alpha.1](https://img.shields.io/badge/release-0.9.3--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.3-alpha.1)
+[![Release: 0.9.4-alpha.1](https://img.shields.io/badge/release-0.9.4--alpha.1-8A63D2)](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.4-alpha.1)
 
 ⛨&#xFE0E; ⚿ ⚖&#xFE0E; ⛓&#xFE0E; ⌕ ⎌ ⛨&#xFE0E;
 
@@ -82,7 +82,7 @@ Both stores review every version before it goes out, so they can be behind this 
 
 ### Files
 
-The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.3-alpha.1) has the plugin and the editor extension as files, their SHA-256 and how to check the signature.
+The [release page](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.4-alpha.1) has the plugin and the editor extension as files, their SHA-256 and how to check the signature.
 
 ## 🔄 Update, turn off or remove
 
@@ -143,7 +143,7 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 | Extension | Windows | macOS and Linux |
 |---|---|---|
-| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.3-alpha.1) | Not yet: needs the `arkguard` program |
+| 🤖 **Claude Code plugin** | ✅ [Pre-release out](https://github.com/CalivanSrie/ArkadianGuard/releases/tag/v0.9.4-alpha.1) | Not yet: needs the `arkguard` program |
 | 🧩 **VS Code and Antigravity IDE** | ✅ Pre-release out for [VS Code](https://marketplace.visualstudio.com/items?itemName=arkadianguard.arkguard) and [Antigravity IDE](https://open-vsx.org/extension/arkadianguard/arkguard) | The scan of open files is built to work there. No package yet |
 | 🌐 **Browser** (Chrome and Edge first): ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity, DeepSeek, Mistral Le Chat and Grok | ✅ Pre-release out for [Chrome](https://chromewebstore.google.com/detail/arkadianguard/hdgphekeeklilkbnomdfpaakgbanjefg) and [Edge](https://microsoftedge.microsoft.com/addons/detail/mphiopbmainiphcnilkaodhbhhfoamgi) · tried on the 8 sites in Chrome | Needs no program, so it can be installed. Not tried there yet |
 
@@ -175,9 +175,9 @@ All of it in detail, with the limits of each part: **[docs/FEATURES.md](docs/FEA
 
 ## 📌 Status and roadmap
 
-Version `0.9.3-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
+Version `0.9.4-alpha.1`, pre-release. The three extensions are built, pass their tests and have been tried in the real tools on Windows: Claude Code, VS Code, Antigravity IDE, and the 8 chat sites in Chrome.
 
-1. 🔄 The same version everywhere: `0.9.3` in the Chrome and Edge stores too, once they have reviewed it
+1. 🔄 Releases whose origin anyone can check: the program can already be rebuilt from this source byte for byte
 2. The scan of open files in VS Code on macOS and Linux
 3. `/arkguard` commands for the Claude Code plugin
 4. 🔄 The full program on macOS and Linux, step by step
@@ -188,7 +188,7 @@ Questions and problems: `support@arkadianguard.com` · website: [arkadianguard.c
 
 ## 🧱 Source
 
-[`arkguard/`](arkguard) holds the source of version `0.9.3-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
+[`arkguard/`](arkguard) holds the source of version `0.9.4-alpha.1`: the engine and the command line program in Rust, the three extensions, their tests and the rule files.
 
 ```powershell
 git clone https://github.com/CalivanSrie/ArkadianGuard
@@ -196,7 +196,7 @@ cd ArkadianGuard\arkguard
 cargo build --locked -p arkguard-cli --release
 ```
 
-[arkguard/README.md](arkguard/README.md) explains the folders, how to build each part and how to run every test. [CHANGELOG.md](CHANGELOG.md) lists what changed and [SECURITY.md](SECURITY.md) says how to report a vulnerability.
+[arkguard/README.md](arkguard/README.md) explains the folders, how to build each part and how to run every test. [CHANGELOG.md](CHANGELOG.md) lists what changed and [SECURITY.md](SECURITY.md) says how to report a vulnerability. [docs/ASSURANCE.md](docs/ASSURANCE.md) says what ArkadianGuard protects, what it does not, and how to check that the released files come from this source. [GOVERNANCE.md](GOVERNANCE.md) says who decides.
 
 ArkadianGuard is developed and tested in a private repository and published here one version at a time, so the history here shows releases, not every step.
 
@@ -232,7 +232,7 @@ The extensions are built with these open source projects. Every package carries 
 
 ## 📜 License
 
-Copyright (c) 2026 Natthaphak Phongsakhot (ArkadianHaus)
+Copyright (c) 2026–2027 Natthaphak Phongsakhot (ArkadianHaus)
 
 Licensed under the [Apache License 2.0](LICENSE). If you redistribute ArkadianGuard or a work based on it, follow the conditions in `LICENSE`, including keeping the [NOTICE](NOTICE) file, which credits the original work.
 

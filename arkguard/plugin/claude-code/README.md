@@ -1,6 +1,6 @@
 # ArkadianGuard plugin for Claude Code
 
-Status: **Pre-release / Non-official** (`0.9.3-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
+Status: **Pre-release / Non-official** (`0.9.4-alpha.1`) · Windows only for now · for testing and evaluation · questions: `support@arkadianguard.com`.
 
 It runs on your own computer and sends nothing to the developer. **It is an aid and does not catch everything. Check your text yourself before you send it; what you send, run or allow is your responsibility.** It comes as it is, without warranty (`legal/TERMS-OF-USE.md`).
 

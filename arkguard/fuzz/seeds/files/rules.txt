@@ -1,0 +1,3 @@
+DENY **/*.key
+ASK cmd:git push*
+ALLOW src/**

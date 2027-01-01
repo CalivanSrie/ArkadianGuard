@@ -178,11 +178,11 @@ mod imp {
         if present == 0 || dacl.is_null() {
             return Err(os("GetSecurityDescriptorDacl", 0));
         }
-        let path: Vec<u16> = folder
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let mut path: Vec<u16> = folder.as_os_str().encode_wide().collect();
+        if path.contains(&0) {
+            return Err(os("TreeSetNamedSecurityInfoW", 123));
+        }
+        path.push(0);
         let code = unsafe {
             TreeSetNamedSecurityInfoW(
                 path.as_ptr(),
@@ -633,6 +633,18 @@ mod unix_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn vlt_5_a_folder_name_cut_short_by_a_zero_changes_no_permissions() {
+        let dir = std::env::temp_dir().join(format!("arkguard-acl-zero-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = file_security(&dir).unwrap();
+        let cut = std::path::PathBuf::from(format!("{}\0more", dir.display()));
+        assert!(restrict_to_owner(&cut).is_err());
+        assert_eq!(file_security(&dir).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn vlt_5_the_vault_folder_is_for_its_owner_only() {

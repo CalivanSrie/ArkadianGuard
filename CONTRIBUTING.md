@@ -25,6 +25,23 @@ Open the [bug form](https://github.com/CalivanSrie/ArkadianGuard/issues/new?temp
 
 For a vulnerability, follow [SECURITY.md](SECURITY.md) instead.
 
+## Small things to start with
+
+A rule for a secret format that is missing, one example that is wrongly found, or a sentence in the documentation that is hard to understand: each helps, and none needs the whole code base. If you want to look at the code first, the rule files in [`arkguard/crates/core/rules`](arkguard/crates/core/rules) are the easiest part to read.
+
 ## Build and test
 
 [arkguard/README.md](arkguard/README.md) says how to build and test the source.
+
+## What every change has to meet
+
+These rules apply to the maintainer too:
+
+- **New behaviour comes with tests.** A rule needs one example that matches and one that does not. The name of a test starts with the rule it proves.
+- **A fixed bug leaves a test behind** that fails on the old code and passes on the new.
+- `arkguard/scripts/check.ps1` passes: format, `clippy` without a warning, all tests, licenses and known vulnerabilities.
+- No test is removed, skipped or loosened to make a change pass.
+- No network code in the program, no `unsafe` outside `crates/winsec` and the WebAssembly boundary, and a new dependency only with a reason.
+- A change to the policy, the redaction or the files ArkadianGuard keeps gets a second, separate look at these questions: what can an agent still do around it, and what happens when the check itself fails?
+
+Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md). [GOVERNANCE.md](GOVERNANCE.md) says who decides.

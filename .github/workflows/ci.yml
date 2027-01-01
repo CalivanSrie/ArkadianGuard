@@ -54,6 +54,44 @@ jobs:
       - name: Tests of the publishing
         run: node --test .github/stores/stores.test.mjs
 
+  fuzz:
+    name: Random input
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fuzzing tools
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo +nightly install --locked cargo-fuzz@0.13.2
+      - name: Ten minutes for every target
+        run: bash arkguard/fuzz/run.sh 600
+
+  memory:
+    name: Memory of the Windows calls
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Tests with the address sanitizer
+        run: |
+          rustup toolchain install nightly --profile minimal
+          node arkguard/scripts/memory-check.mjs
+
   windows:
     name: Full check on Windows
     runs-on: windows-latest

@@ -192,7 +192,7 @@ test("brw_26 the popup page asks the tab again while it is open and follows what
     globalThis.addEventListener = (type, listener) => type === "pagehide" && closers.push(listener);
     globalThis.fetch = async () => new Response(JSON.stringify(shipped));
     globalThis.chrome = {
-      runtime: { getURL: (file) => file, getManifest: () => ({ version: "0.9.3", version_name: "0.9.3-alpha.1" }) },
+      runtime: { getURL: (file) => file, getManifest: () => ({ version: "0.9.4", version_name: "0.9.4-alpha.1" }) },
       tabs: {
         query: async () => {
           if (failQuery) {
